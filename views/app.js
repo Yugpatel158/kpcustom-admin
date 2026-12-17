@@ -172,20 +172,20 @@ function askConfirm({ title, message, confirmLabel = 'Confirm', danger = false }
 function getStatusMeta(statusText) {
   const s = String(statusText || 'Disconnected');
   if (s === 'Connected') {
-    return { tone: 'connected', pillClass: 'sent', pillLabel: 'Live' };
+    return { tone: 'connected', pillClass: 'sent', pillLabel: 'Live', shortLabel: 'Live' };
   }
   if (s === 'Starting' || s === 'Scan QR' || s === 'Syncing session') {
     const pillLabel =
       s === 'Scan QR' ? 'Awaiting Scan' : s === 'Syncing session' ? 'Syncing' : 'Initializing';
-    return { tone: 'pending', pillClass: 'pending', pillLabel };
+    return { tone: 'pending', pillClass: 'pending', pillLabel, shortLabel: s };
   }
   if (s.includes('failed')) {
-    return { tone: 'error', pillClass: 'review', pillLabel: 'Attention' };
+    return { tone: 'error', pillClass: 'review', pillLabel: 'Attention', shortLabel: 'Attention' };
   }
   if (s.includes('Desktop worker')) {
-    return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Desktop Mode' };
+    return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Desktop Mode', shortLabel: 'Cloud Queue' };
   }
-  return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Offline' };
+  return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Offline', shortLabel: s };
 }
 
 function todayIST() {
@@ -329,9 +329,10 @@ function updateSharedHeader() {
   const meta = getStatusMeta(state.status);
   if ($('headerWaPill')) {
     $('headerWaPill').dataset.tone = meta.tone;
+    $('headerWaPill').title = `WhatsApp: ${state.status}`;
   }
   if ($('headerWaText')) {
-    $('headerWaText').textContent = `WhatsApp: ${state.status}`;
+    $('headerWaText').textContent = `WhatsApp: ${meta.shortLabel || state.status}`;
   }
 
   const notifications = getHeaderNotifications();
@@ -1259,7 +1260,7 @@ function renderCustomers() {
             </div>
           </td>
           <td data-label="Actions">
-            <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;">
               <button type="button" class="secondary sm" data-action="edit-customer" data-id="${esc(j.id)}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 Edit

@@ -1,10 +1,9 @@
 require('dotenv').config();
 const express = require('express');
 const session = require('express-session');
-const { MongoStore } = require('connect-mongo');
 const path = require('path');
 const crypto = require('crypto');
-const { DB_NAME, hasMongoUri, getClientPromise, getDb, getCollections } = require('./db');
+const { hasMongoUri, getDb, getCollections } = require('./db');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
@@ -15,8 +14,90 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-if (!process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET) {
+const HAS_AUTH_CONFIG = Boolean(process.env.ADMIN_PASSWORD && process.env.SESSION_SECRET);
+if (!IS_VERCEL && !HAS_AUTH_CONFIG) {
   throw new Error('Set ADMIN_PASSWORD and SESSION_SECRET in environment variables.');
+}
+
+function getMissingEnvNames() {
+  const missing = [];
+  if (!process.env.ADMIN_PASSWORD) missing.push('ADMIN_PASSWORD');
+  if (!process.env.SESSION_SECRET) missing.push('SESSION_SECRET');
+  if (IS_VERCEL && !hasMongoUri()) missing.push('MONGODB_URI');
+  return missing;
+}
+
+class MongoSessionStore extends session.Store {
+  constructor(ttlSeconds = 86400) {
+    super();
+    this.ttlMs = ttlSeconds * 1000;
+  }
+
+  async _col() {
+    const db = await getDb();
+    return db.collection('sessions');
+  }
+
+  get(sid, cb) {
+    this._col()
+      .then((col) => col.findOne({ _id: sid }))
+      .then((doc) => {
+        if (!doc) return cb(null, null);
+        const exp = doc.expireAt || doc.expires;
+        if (exp && new Date(exp).getTime() <= Date.now()) {
+          return this.destroy(sid, () => cb(null, null));
+        }
+        const raw = doc.session;
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        cb(null, parsed || null);
+      })
+      .catch((err) => {
+        console.error('Session store read error:', err.message);
+        cb(null, null);
+      });
+  }
+
+  set(sid, sess, cb = () => {}) {
+    const expireAt = sess?.cookie?.expires
+      ? new Date(sess.cookie.expires)
+      : new Date(Date.now() + this.ttlMs);
+    this._col()
+      .then((col) =>
+        col.updateOne(
+          { _id: sid },
+          { $set: { session: JSON.stringify(sess), expireAt } },
+          { upsert: true }
+        )
+      )
+      .then(() => cb(null))
+      .catch((err) => {
+        console.error('Session store write error:', err.message);
+        cb(err);
+      });
+  }
+
+  touch(sid, sess, cb = () => {}) {
+    const expireAt = sess?.cookie?.expires
+      ? new Date(sess.cookie.expires)
+      : new Date(Date.now() + this.ttlMs);
+    this._col()
+      .then((col) => col.updateOne({ _id: sid }, { $set: { expireAt } }))
+      .then(() => cb(null))
+      .catch((err) => {
+        console.error('Session store touch error:', err.message);
+        cb(null);
+      });
+  }
+
+  destroy(sid, cb = () => {}) {
+    this._col()
+      .then((col) => col.deleteOne({ _id: sid }))
+      .then(() => cb(null))
+      .catch((err) => {
+        console.error('Session store destroy error:', err.message);
+        cb(null);
+      });
+  }
 }
 
 const app = express();
@@ -63,7 +144,7 @@ app.use((err, req, res, next) => {
 
 const sessionConfig = {
   name: SESSION_COOKIE_NAME,
-  secret: process.env.SESSION_SECRET,
+  secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   resave: false,
   saveUninitialized: false,
   cookie: {
@@ -75,16 +156,7 @@ const sessionConfig = {
 };
 
 if (hasMongoUri()) {
-  const store = MongoStore.create({
-    clientPromise: getClientPromise(),
-    dbName: DB_NAME,
-    collectionName: 'sessions',
-    ttl: 86400,
-  });
-  store.on('error', (err) => {
-    console.error('Session store error:', err.message);
-  });
-  sessionConfig.store = store;
+  sessionConfig.store = new MongoSessionStore(86400);
 }
 
 app.use(session(sessionConfig));
@@ -138,7 +210,7 @@ function getClientIp(req) {
 }
 
 function verifyAdminPassword(candidate) {
-  if (typeof candidate !== 'string' || !candidate) return false;
+  if (!process.env.ADMIN_PASSWORD || typeof candidate !== 'string' || !candidate) return false;
   const candidateHash = crypto.createHash('sha256').update(candidate, 'utf8').digest();
   const expectedHash = crypto.createHash('sha256').update(process.env.ADMIN_PASSWORD, 'utf8').digest();
   return crypto.timingSafeEqual(candidateHash, expectedHash);
@@ -258,7 +330,12 @@ function setNoStore(res) {
 
 function sendNoStoreFile(res, filePath) {
   setNoStore(res);
-  res.sendFile(filePath);
+  res.sendFile(filePath, (err) => {
+    if (err && !res.headersSent) {
+      console.error('Error sending file:', filePath, err.message);
+      res.status(500).send('Unable to load studio page.');
+    }
+  });
 }
 
 function formatDisplayDate(iso) {
@@ -312,6 +389,13 @@ app.use('/api', (req, res, next) => {
 app.use('/api', verifySameOriginPost);
 
 app.get('/api/health', async (req, res) => {
+  const missingEnv = getMissingEnvNames();
+  if (missingEnv.length) {
+    return res.status(503).json({
+      ok: false,
+      error: `Missing environment variables: ${missingEnv.join(', ')}`,
+    });
+  }
   if (!requireDbConfig(res)) return;
   if (!hasMongoUri()) {
     return res.json({ ok: true });
@@ -327,6 +411,11 @@ app.get('/api/health', async (req, res) => {
 });
 
 app.post('/api/login', async (req, res) => {
+  if (!HAS_AUTH_CONFIG) {
+    return res.status(503).json({
+      error: `Server environment variables missing (${getMissingEnvNames().join(', ')}).`,
+    });
+  }
   const ip = getClientIp(req);
   const rate = await getLoginRateStatus(ip);
   if (rate.blocked) {
@@ -926,6 +1015,18 @@ app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
 
 // Public login & authenticated studio views
 app.get('/', (req, res) => {
+  const missingEnv = getMissingEnvNames();
+  if (IS_VERCEL && missingEnv.length) {
+    setNoStore(res);
+    return res
+      .status(503)
+      .type('html')
+      .send(
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Required — KPCustom</title><link rel="stylesheet" href="/styles.css"></head><body><main class="login-stage"><div class="studio-card" style="max-width:540px;width:100%;"><h1>Vercel Environment Setup Required</h1><p class="card-desc" style="margin-top:8px;">Add these Environment Variables in Vercel Project Settings &rarr; Environment Variables (Production), then Redeploy:</p><ul style="margin:14px 0 0;padding-left:20px;font-family:var(--font-mono);font-size:13px;">${missingEnv
+          .map((k) => `<li>${k}</li>`)
+          .join('')}</ul></div></main></body></html>`
+      );
+  }
   const file = isAdmin(req) ? 'index.html' : 'login.html';
   sendNoStoreFile(res, path.join(VIEWS_DIR, file));
 });

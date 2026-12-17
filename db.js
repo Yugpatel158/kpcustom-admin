@@ -63,6 +63,7 @@ async function ensureIndexes(db) {
       db.collection('messages').createIndex({ status: 1, due: 1 }),
       db.collection('login_attempts').createIndex({ ip: 1 }, { unique: true }),
       db.collection('login_attempts').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
+      db.collection('sessions').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
     ]).catch((err) => {
       cache.indexesPromise = null;
       throw err;
@@ -103,10 +104,17 @@ function matchesFilter(doc, filter = {}) {
     if (key === 'maintenance.due') {
       return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => m.due === cond);
     }
+    if (key === 'workHistory.id') {
+      return Array.isArray(doc.workHistory) && doc.workHistory.some((w) => w.id === cond);
+    }
     const val = doc[key];
+    if (cond instanceof RegExp) {
+      return cond.test(String(val || ''));
+    }
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
       if ('$lte' in cond && !(String(val || '') <= String(cond.$lte))) return false;
       if ('$in' in cond && !cond.$in.includes(val)) return false;
+      if ('$ne' in cond && val === cond.$ne) return false;
       return true;
     }
     return val === cond;
@@ -120,9 +128,19 @@ function applyUpdate(doc, filter, update) {
         const subKey = k.slice('maintenance.$.'.length);
         const item = (doc.maintenance || []).find((m) => m.due === filter['maintenance.due']);
         if (item) item[subKey] = v;
+      } else if (k.startsWith('workHistory.$.') && 'workHistory.id' in filter) {
+        const subKey = k.slice('workHistory.$.'.length);
+        const item = (doc.workHistory || []).find((w) => w.id === filter['workHistory.id']);
+        if (item) item[subKey] = v;
       } else {
         doc[k] = v;
       }
+    }
+  }
+  if (update.$push) {
+    for (const [k, v] of Object.entries(update.$push)) {
+      if (!Array.isArray(doc[k])) doc[k] = [];
+      doc[k].push(v);
     }
   }
   if (update.$unset) {
@@ -186,6 +204,14 @@ function makeJsonCollection(key) {
       }
       if (count) saveJsonStore();
       return { matchedCount: count, modifiedCount: count };
+    },
+    async deleteOne(filter = {}) {
+      const store = loadJsonStore();
+      const idx = store[key].findIndex((doc) => matchesFilter(doc, filter));
+      if (idx === -1) return { deletedCount: 0 };
+      store[key].splice(idx, 1);
+      saveJsonStore();
+      return { deletedCount: 1 };
     },
     async deleteMany(filter = {}) {
       const store = loadJsonStore();
