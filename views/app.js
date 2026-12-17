@@ -157,11 +157,16 @@ function getStatusMeta(statusText) {
   if (s === 'Connected') {
     return { tone: 'connected', pillClass: 'sent', pillLabel: 'Live' };
   }
-  if (s === 'Starting' || s === 'Scan QR') {
-    return { tone: 'pending', pillClass: 'pending', pillLabel: s === 'Scan QR' ? 'Awaiting Scan' : 'Initializing' };
+  if (s === 'Starting' || s === 'Scan QR' || s === 'Syncing session') {
+    const pillLabel =
+      s === 'Scan QR' ? 'Awaiting Scan' : s === 'Syncing session' ? 'Syncing' : 'Initializing';
+    return { tone: 'pending', pillClass: 'pending', pillLabel };
   }
   if (s.includes('failed')) {
     return { tone: 'error', pillClass: 'review', pillLabel: 'Attention' };
+  }
+  if (s.includes('Desktop worker')) {
+    return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Desktop Mode' };
   }
   return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Offline' };
 }
@@ -561,6 +566,7 @@ function renderWhatsAppPage() {
   if ($('status')) {
     const meta = getStatusMeta(state.status);
     $('status').textContent = state.status;
+    if ($('waVault')) $('waVault').dataset.tone = meta.tone;
     if ($('waBadge')) {
       $('waBadge').className = `status-pill ${meta.pillClass}`;
       $('waBadge').textContent = meta.pillLabel;
@@ -585,10 +591,22 @@ function renderWhatsAppPage() {
         banner.textContent = '';
       }
     }
+
     const qrEl = $('qr');
     const qrStage = $('qrStage');
-    if (qrEl && qrStage) {
-      if (state.qr) {
+    const idleEl = $('waIdleState');
+    const loadingEl = $('waLoadingState');
+    const connectedEl = $('waConnectedState');
+    const isDesktopRequired = String(state.status || '').includes('Desktop worker');
+    const isConnected = state.status === 'Connected';
+    const isQr = state.status === 'Scan QR' && Boolean(state.qr);
+    const isLoading = state.status === 'Starting' || state.status === 'Syncing session' || (state.status === 'Scan QR' && !state.qr);
+
+    if (idleEl) idleEl.hidden = isConnected || isQr || isLoading;
+    if (loadingEl) loadingEl.hidden = !isLoading;
+    if (connectedEl) connectedEl.hidden = !isConnected;
+    if (qrStage && qrEl) {
+      if (isQr) {
         qrEl.src = state.qr;
         qrEl.hidden = false;
         qrStage.hidden = false;
@@ -596,6 +614,64 @@ function renderWhatsAppPage() {
         qrEl.hidden = true;
         qrStage.hidden = true;
       }
+    }
+
+    if (isLoading && $('waLoadingTitle') && $('waLoadingCopy')) {
+      if (state.status === 'Syncing session') {
+        $('waLoadingTitle').textContent = 'QR verified — syncing device';
+        $('waLoadingCopy').textContent = 'Loading studio WhatsApp chats and activating the concierge queue.';
+      } else {
+        $('waLoadingTitle').textContent = 'Initializing WhatsApp engine';
+        $('waLoadingCopy').textContent = 'Preparing encrypted session handshake. Your QR code will appear shortly.';
+      }
+    }
+
+    if (isConnected) {
+      if ($('waAccountName')) $('waAccountName').textContent = state.account?.name || 'Studio WhatsApp';
+      if ($('waAccountPhone')) {
+        $('waAccountPhone').textContent = state.account?.phone
+          ? formatPhoneDisplay(state.account.phone)
+          : 'Active Studio Device';
+      }
+    }
+
+    if ($('waIdleTitle') && $('waIdleCopy')) {
+      if (isDesktopRequired) {
+        $('waIdleTitle').textContent = 'Desktop worker required for QR pairing';
+        $('waIdleCopy').textContent =
+          'Cloud deployment safely saves all queued messages in MongoDB Atlas. Run "npm start" on the studio PC to link WhatsApp and dispatch.';
+      } else if (meta.tone === 'error') {
+        $('waIdleTitle').textContent = 'WhatsApp pairing needs attention';
+        $('waIdleCopy').textContent = 'The previous WhatsApp Web session could not be restored. Click below to generate a fresh QR code.';
+      } else {
+        $('waIdleTitle').textContent = 'Link your studio business phone';
+        $('waIdleCopy').textContent =
+          'Pair an authorized WhatsApp account to dispatch completion summaries and annual care reminders automatically.';
+      }
+    }
+
+    if ($('waErrorBox')) {
+      if (state.lastError && !isConnected) {
+        $('waErrorBox').hidden = false;
+        $('waErrorBox').textContent = state.lastError;
+      } else {
+        $('waErrorBox').hidden = true;
+        $('waErrorBox').textContent = '';
+      }
+    }
+
+    if ($('connect')) {
+      $('connect').disabled = isConnected || isLoading || isDesktopRequired;
+      $('connect').textContent = isConnected
+        ? 'Device linked'
+        : isQr
+        ? 'Awaiting QR scan...'
+        : isLoading
+        ? 'Connecting...'
+        : 'Link WhatsApp device';
+    }
+    if ($('disconnect')) {
+      $('disconnect').disabled = isDesktopRequired || state.status === 'Disconnected';
     }
   }
 
@@ -825,10 +901,16 @@ function renderCustomers() {
             </div>
           </td>
           <td data-label="Actions">
-            <button type="button" class="secondary sm" data-action="edit-customer" data-id="${esc(j.id)}">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-              Edit
-            </button>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button type="button" class="secondary sm" data-action="edit-customer" data-id="${esc(j.id)}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                Edit
+              </button>
+              <button type="button" class="ghost-danger sm" data-action="delete-customer" data-id="${esc(j.id)}">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M8 6V4h8v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                Delete
+              </button>
+            </div>
           </td>
         </tr>
       `;
@@ -886,6 +968,8 @@ function render(force = false) {
   const nextHash = JSON.stringify({
     status: state.status,
     qr: state.qr,
+    account: state.account,
+    lastError: state.lastError,
     jobs: state.jobs,
     messages: state.messages,
   });
@@ -1315,10 +1399,30 @@ if ($('editCustomerForm')) {
 
 if ($('customersDirectory')) {
   $('customersDirectory').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="edit-customer"]');
+    const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const job = (state?.jobs || []).find((x) => x.id === btn.dataset.id);
-    if (job) openEditCustomerModal(job);
+    if (!job) return;
+
+    if (btn.dataset.action === 'edit-customer') {
+      openEditCustomerModal(job);
+      return;
+    }
+
+    if (btn.dataset.action === 'delete-customer') {
+      askConfirm({
+        title: 'Delete customer?',
+        message: `Delete ${job.name || 'this customer'} and all of their scheduled WhatsApp messages? This cannot be undone.`,
+        confirmLabel: 'Delete customer',
+        danger: true,
+      }).then((confirmed) => {
+        if (!confirmed) return;
+        action(
+          () => api(`jobs/${job.id}/delete`, {}),
+          `Deleted customer ${job.name || ''}.`.trim()
+        );
+      });
+    }
   });
 }
 
@@ -1411,15 +1515,29 @@ if ($('jobs')) {
 
 // WhatsApp page handlers
 if ($('connect')) {
-  $('connect').addEventListener('click', () =>
-    action(() => api('connect', {}), 'Initializing WhatsApp studio session...')
-  );
+  $('connect').addEventListener('click', async () => {
+    $('connect').disabled = true;
+    try {
+      await action(() => api('connect', {}), 'Initializing WhatsApp studio session...');
+    } finally {
+      if (state) renderWhatsAppPage();
+    }
+  });
 }
 
 if ($('disconnect')) {
-  $('disconnect').addEventListener('click', () =>
-    action(() => api('disconnect', {}), 'WhatsApp session disconnected.')
-  );
+  $('disconnect').addEventListener('click', async () => {
+    if (state?.status === 'Connected') {
+      const ok = await askConfirm({
+        title: 'Unlink studio WhatsApp?',
+        message: 'This logs out the linked business phone session. You will need to scan a new QR code to resume automatic reminders.',
+        confirmLabel: 'Unlink WhatsApp',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    await action(() => api('disconnect', {}), 'WhatsApp session unlinked.');
+  });
 }
 
 if ($('msgFilters')) {
@@ -1522,4 +1640,9 @@ function mountMobileTabBar() {
 applyAdvisorUI();
 mountMobileTabBar();
 refresh(true);
-setInterval(() => refresh(false), 4000);
+setInterval(() => {
+  const fastWa =
+    PAGE === 'whatsapp' &&
+    ['Starting', 'Scan QR', 'Syncing session'].includes(state?.status);
+  if (fastWa || !document.hidden) refresh(false);
+}, 2500);

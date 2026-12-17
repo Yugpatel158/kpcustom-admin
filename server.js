@@ -90,7 +90,7 @@ if (hasMongoUri()) {
 app.use(session(sessionConfig));
 
 let wa = {
-  getState: () => ({ status: 'Desktop worker required (Vercel)', qr: null }),
+  getState: () => ({ status: 'Desktop worker required (Vercel)', qr: null, account: null, lastError: null }),
   connect: () => 'Desktop worker required (Vercel)',
   disconnect: async () => {},
   processQueue: async () => {},
@@ -475,6 +475,37 @@ function buildReminderText({ name, vehicle, plate, service, years, yearNum, due 
   ].join('\n');
 }
 
+function buildWelcomeText({ name, vehicle, plate, service, date, years, note }) {
+  const serviceLabel = SERVICE_LABELS[service] || service;
+  const startLabel = formatDisplayDate(date);
+  const endDate = anniversary(date, years);
+  const firstDue = anniversary(date, 1);
+
+  const welcomeLines = [
+    `*KPCustom Detailing Studio — Service Completion & Care Summary*`,
+    ``,
+    `Hello ${name},`,
+    ``,
+    `Your vehicle detailing service is now complete. Here are your service & care package details:`,
+    ``,
+    `• *Vehicle:* ${vehicle} (${plate})`,
+    `• *Service:* ${serviceLabel}`,
+    `• *Completion Date:* ${startLabel}`,
+    `• *Care Package:* ${years}-Year Free Annual Maintenance (${years} annual visits)`,
+    `• *Coverage Period:* ${startLabel} to ${formatDisplayDate(endDate)}`,
+    `• *First Free Inspection Due:* ${formatDisplayDate(firstDue)}`,
+  ];
+  if (note) welcomeLines.push(`• *Studio Note:* ${note}`);
+  welcomeLines.push(
+    ``,
+    `Thank you for choosing *KPCustom Detailing Studio* and trusting us with your vehicle. We will send a reminder 7 days before each annual visit.`,
+    ``,
+    `Warm regards,`,
+    `*Team KPCustom Detailing Studio*`
+  );
+  return welcomeLines.join('\n');
+}
+
 app.post('/api/jobs', async (req, res) => {
   if (!requireDbConfig(res)) return;
   const valid = validateJobInput(req.body, { requireConsent: true });
@@ -501,41 +532,13 @@ app.post('/api/jobs', async (req, res) => {
   };
   if (note) job.customMessage = note;
 
-  const serviceLabel = SERVICE_LABELS[service] || service;
-  const startLabel = formatDisplayDate(date);
-  const endDate = anniversary(date, job.years);
-  const firstDue = anniversary(date, 1);
-
-  const welcomeLines = [
-    `*KPCustom Detailing Studio — Service Completion & Care Summary*`,
-    ``,
-    `Hello ${name},`,
-    ``,
-    `Your vehicle detailing service is now complete. Here are your service & care package details:`,
-    ``,
-    `• *Vehicle:* ${vehicle} (${job.plate})`,
-    `• *Service:* ${serviceLabel}`,
-    `• *Completion Date:* ${startLabel}`,
-    `• *Care Package:* ${job.years}-Year Free Annual Maintenance (${job.years} annual visits)`,
-    `• *Coverage Period:* ${startLabel} to ${formatDisplayDate(endDate)}`,
-    `• *First Free Inspection Due:* ${formatDisplayDate(firstDue)}`,
-  ];
-  if (note) welcomeLines.push(`• *Studio Note:* ${note}`);
-  welcomeLines.push(
-    ``,
-    `Thank you for choosing *KPCustom Detailing Studio* and trusting us with your vehicle. We will send a reminder 7 days before each annual visit.`,
-    ``,
-    `Warm regards,`,
-    `*Team KPCustom Detailing Studio*`
-  );
-
   const msgDocs = [
     {
       id: crypto.randomUUID(),
       jobId: job.id,
       phone: job.phone,
       due: day(),
-      text: welcomeLines.join('\n'),
+      text: buildWelcomeText({ name, vehicle, plate, service, date, years: job.years, note }),
       status: 'pending',
       createdAt: new Date(now).toISOString(),
     },
@@ -585,6 +588,7 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
 
     const { name, phone, vehicle, plate, service, date, years, note } = valid;
     const scheduleChanged = existing.date !== date || Number(existing.years) !== years;
+    const noteChanged = String(existing.customMessage || '') !== note;
     const detailsChanged =
       scheduleChanged ||
       existing.name !== name ||
@@ -631,41 +635,56 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
       );
     }
 
-    if (detailsChanged) {
+    if (detailsChanged || noteChanged) {
       const existingMsgs = await messages
         .find({ jobId: req.params.id, status: { $in: ['pending', 'cancelled'] } })
         .sort({ createdAt: 1 })
         .toArray();
-      const nonSentReminders = existingMsgs.filter((m) =>
-        /Annual Maintenance Reminder|maintenance for .* is due on/i.test(String(m.text || ''))
+
+      const nonSentWelcomes = existingMsgs.filter((m) =>
+        /Service Completion & Care Summary/i.test(String(m.text || ''))
       );
-      if (nonSentReminders.length) {
-        for (const rem of nonSentReminders) {
-          await messages.deleteMany({ id: rem.id });
+      if (nonSentWelcomes.length) {
+        const welcomeText = buildWelcomeText({ name, vehicle, plate, service, date, years, note });
+        for (const wMsg of nonSentWelcomes) {
+          await messages.updateOne({ id: wMsg.id }, { $set: { text: welcomeText, phone } });
         }
-        const now = Date.now();
-        const rebuilt = maintenance.map((mItem, idx) => {
-          const r = new Date(mItem.due + 'T00:00:00Z');
-          r.setUTCDate(r.getUTCDate() - 7);
-          return {
-            id: crypto.randomUUID(),
-            jobId: req.params.id,
-            phone,
-            due: r.toISOString().slice(0, 10),
-            text: buildReminderText({
-              name,
-              vehicle,
-              plate,
-              service,
-              years,
-              yearNum: idx + 1,
-              due: mItem.due,
-            }),
-            status: existing.consent ? 'pending' : 'cancelled',
-            createdAt: new Date(now + idx + 1).toISOString(),
-          };
-        });
-        if (rebuilt.length) await messages.insertMany(rebuilt);
+      }
+
+      if (detailsChanged) {
+        const nonSentReminders = existingMsgs.filter((m) =>
+          /Annual Maintenance Reminder|maintenance for .* is due on/i.test(String(m.text || ''))
+        );
+        if (nonSentReminders.length) {
+          for (const rem of nonSentReminders) {
+            await messages.deleteMany({ id: rem.id });
+          }
+          const now = Date.now();
+          const rebuilt = [];
+          maintenance.forEach((mItem, idx) => {
+            if (mItem.completed) return;
+            const r = new Date(mItem.due + 'T00:00:00Z');
+            r.setUTCDate(r.getUTCDate() - 7);
+            rebuilt.push({
+              id: crypto.randomUUID(),
+              jobId: req.params.id,
+              phone,
+              due: r.toISOString().slice(0, 10),
+              text: buildReminderText({
+                name,
+                vehicle,
+                plate,
+                service,
+                years,
+                yearNum: idx + 1,
+                due: mItem.due,
+              }),
+              status: existing.consent ? 'pending' : 'cancelled',
+              createdAt: new Date(now + idx + 1).toISOString(),
+            });
+          });
+          if (rebuilt.length) await messages.insertMany(rebuilt);
+        }
       }
     }
 
@@ -674,6 +693,21 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
   } catch (err) {
     console.error('Update job error:', err.message);
     res.status(500).json({ error: 'Unable to update service record.' });
+  }
+});
+
+app.post('/api/jobs/:id/delete', validateSafeId, async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  try {
+    const { jobs, messages } = await getCollections();
+    const deleted = await jobs.deleteMany({ id: req.params.id });
+    if (!deleted.deletedCount) return res.sendStatus(404);
+    await messages.deleteMany({ jobId: req.params.id });
+    wa.processQueue();
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete job error:', err.message);
+    res.status(500).json({ error: 'Unable to delete customer.' });
   }
 });
 

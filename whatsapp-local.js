@@ -3,10 +3,18 @@ const path = require('path');
 const QR = require('qrcode');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 
+const AUTH_SESSION_DIR = path.join(__dirname, '.wwebjs_auth', 'session');
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function createWhatsAppManager({ getCollections, day }) {
   let client = null;
   let status = 'Disconnected';
   let qr = null;
+  let account = null;
+  let lastError = null;
   let busy = false;
   let rerun = false;
 
@@ -30,7 +38,11 @@ function createWhatsAppManager({ getCollections, day }) {
         for (const m of dueMessages) {
           if (status !== 'Connected' || !client) break;
           const job = await jobs.findOne({ id: m.jobId });
-          if (!job?.consent) continue;
+          if (!job) {
+            await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
+            continue;
+          }
+          if (!job.consent) continue;
 
           const claim = await messages.updateOne(
             { id: m.id, status: 'pending' },
@@ -52,6 +64,7 @@ function createWhatsAppManager({ getCollections, day }) {
                 $unset: { error: '' },
               }
             );
+            await sleep(400);
           } catch (e) {
             const msg = String(e?.message || e);
             if (
@@ -80,8 +93,18 @@ function createWhatsAppManager({ getCollections, day }) {
     }
   }
 
+  function clearSavedSessionDir() {
+    try {
+      if (fs.existsSync(AUTH_SESSION_DIR)) {
+        fs.rmSync(AUTH_SESSION_DIR, { recursive: true, force: true });
+      }
+    } catch (err) {
+      console.error('Could not clear WhatsApp auth folder:', err.message);
+    }
+  }
+
   function connect() {
-    if (client && ['Starting', 'Scan QR', 'Connected'].includes(status)) {
+    if (client && ['Starting', 'Scan QR', 'Syncing session', 'Connected'].includes(status)) {
       return status;
     }
     if (client) {
@@ -92,17 +115,47 @@ function createWhatsAppManager({ getCollections, day }) {
     }
     status = 'Starting';
     qr = null;
+    account = null;
+    lastError = null;
 
     const c = new Client({
       authStrategy: new LocalAuth(),
-      puppeteer: { headless: true },
+      puppeteer: {
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+        ],
+      },
     });
     client = c;
 
     c.on('qr', async (value) => {
       if (client === c) {
-        qr = await QR.toDataURL(value);
+        qr = await QR.toDataURL(value, {
+          margin: 1,
+          width: 280,
+          color: { dark: '#0b162c', light: '#ffffff' },
+        });
         status = 'Scan QR';
+        lastError = null;
+      }
+    });
+
+    c.on('loading_screen', () => {
+      if (client === c && status !== 'Connected') {
+        status = 'Syncing session';
+        qr = null;
+      }
+    });
+
+    c.on('authenticated', () => {
+      if (client === c) {
+        status = 'Syncing session';
+        qr = null;
+        lastError = null;
       }
     });
 
@@ -110,33 +163,51 @@ function createWhatsAppManager({ getCollections, day }) {
       if (client === c) {
         status = 'Connected';
         qr = null;
+        lastError = null;
+        account = {
+          name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
+          phone: String(c.info?.wid?.user || '').trim(),
+        };
         processQueue();
       }
     });
 
-    c.on('auth_failure', () => {
+    c.on('auth_failure', (msg) => {
       if (client === c) {
         status = 'Authentication failed';
+        lastError = String(msg || 'Phone session rejected. Please re-link via QR.');
         qr = null;
+        account = null;
         client = null;
-        c.destroy().catch(() => {});
+        c.destroy()
+          .catch(() => {})
+          .finally(() => clearSavedSessionDir());
       }
     });
 
-    c.on('disconnected', () => {
+    c.on('disconnected', (reason) => {
       if (client === c) {
+        const loggedOut = String(reason || '').toUpperCase() === 'LOGOUT';
         status = 'Disconnected';
+        lastError = loggedOut ? null : reason ? `Disconnected (${reason})` : null;
         qr = null;
+        account = null;
         client = null;
-        c.destroy().catch(() => {});
+        c.destroy()
+          .catch(() => {})
+          .finally(() => {
+            if (loggedOut) clearSavedSessionDir();
+          });
       }
     });
 
-    c.initialize().catch(() => {
+    c.initialize().catch((err) => {
       if (client === c) {
         status = 'Connection failed';
+        lastError = String(err?.message || 'Unable to launch WhatsApp Web browser session.');
         client = null;
         qr = null;
+        account = null;
         c.destroy().catch(() => {});
       }
     });
@@ -149,18 +220,20 @@ function createWhatsAppManager({ getCollections, day }) {
     const wasConnected = status === 'Connected';
     client = null;
     qr = null;
+    account = null;
+    lastError = null;
     status = 'Disconnected';
     if (c) {
       try {
-        if (wasConnected) await c.logout();
-        else await c.destroy();
-      } catch (e) {
-        try {
-          await c.destroy();
-        } catch {}
-        throw new Error('Could not disconnect cleanly; retry or unlink from phone.');
-      }
+        if (wasConnected) {
+          await c.logout();
+        }
+      } catch {}
+      try {
+        await c.destroy();
+      } catch {}
     }
+    clearSavedSessionDir();
   }
 
   async function init() {
@@ -171,14 +244,14 @@ function createWhatsAppManager({ getCollections, day }) {
       console.error('Could not recover sending messages on boot:', err.message);
     }
 
-    if (fs.existsSync(path.join(__dirname, '.wwebjs_auth', 'session'))) {
+    if (fs.existsSync(AUTH_SESSION_DIR)) {
       connect();
     }
     setInterval(processQueue, 15000);
   }
 
   return {
-    getState: () => ({ status, qr }),
+    getState: () => ({ status, qr, account, lastError }),
     connect,
     disconnect,
     processQueue,
