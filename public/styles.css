@@ -999,6 +999,8 @@ textarea {
    CARDS & GRIDS
    ========================================================= */
 .studio-card {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
@@ -1230,6 +1232,7 @@ textarea {
    ========================================================= */
 .login-stage {
   min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -1509,6 +1512,8 @@ textarea {
 }
 
 .preview-card {
+  min-width: 0;
+  max-width: 100%;
   background:
     radial-gradient(circle at 85% 15%, rgba(59, 130, 246, 0.24), transparent 55%),
     linear-gradient(155deg, #0f2144 0%, #060d1c 100%);
@@ -2825,6 +2830,13 @@ textarea {
   display: none;
 }
 
+.table-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .stats-grid,
@@ -2858,6 +2870,9 @@ textarea {
   .login-shell {
     grid-template-columns: 1fr;
   }
+  .login-panel {
+    order: -1;
+  }
   .login-showcase,
   .login-panel {
     padding: 30px 24px;
@@ -2874,6 +2889,12 @@ textarea {
   select,
   textarea {
     font-size: 16px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .entry-form label,
+  .modal-card label {
+    min-width: 0;
   }
   .crumb span:not(:last-child) {
     display: none;
@@ -2883,6 +2904,26 @@ textarea {
   }
   .page-content {
     padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+  .filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .chip-row {
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .chip-row::-webkit-scrollbar {
+    display: none;
+  }
+  .chip-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .mobile-tabbar {
     position: fixed;
@@ -2989,7 +3030,8 @@ textarea {
     border-bottom: 1px solid var(--border-hairline);
     text-align: left;
   }
-  .directory-table tbody td[data-label="Customer"]::before {
+  .directory-table tbody td[data-label="Customer"]::before,
+  .directory-table tbody td[data-label="Actions"]::before {
     display: none;
   }
   .directory-table tbody td[data-label="Customer"] .cell-stack {
@@ -2999,13 +3041,39 @@ textarea {
     justify-content: space-between;
     gap: 8px;
   }
+  .directory-table tbody td[data-label="Customer"] .cust-name-cell {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .directory-table tbody td[data-label="Customer"] .status-pill {
+    flex-shrink: 0;
+  }
+  .directory-table tbody td[data-label="Actions"] {
+    padding-top: 10px;
+    border-top: 1px solid var(--border-hairline);
+  }
+  .table-actions-row {
+    width: 100%;
+    justify-content: stretch;
+  }
+  .table-actions-row button {
+    flex: 1 1 120px;
+  }
   .directory-table tbody td:not([data-label="Customer"]) .cell-stack {
     align-items: flex-end;
     text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .maintenance-grid,
   .entry-form {
     grid-template-columns: 1fr;
+  }
+  .record-head > div,
+  .record-title {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .info-row {
     flex-wrap: wrap;
@@ -3016,29 +3084,44 @@ textarea {
 
 @media (max-width: 600px) {
   .topbar-inner {
-    padding: 11px 14px;
+    padding: 10px 12px;
     gap: 8px;
   }
   .topbar-left,
   .crumb {
     min-width: 0;
+    gap: 8px;
+  }
+  .menu-toggle {
+    padding: 7px 9px;
+    flex-shrink: 0;
   }
   .crumb strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 115px;
+    max-width: 110px;
+    font-size: 12px;
+  }
+  .topbar-right {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .notification-toggle {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
   }
   .live-pill {
-    padding: 6px 10px;
+    padding: 5px 10px;
     font-size: 11px;
     white-space: nowrap;
-    max-width: 175px;
+    max-width: 165px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .page-content {
-    padding: 18px 12px calc(88px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 12px calc(88px + env(safe-area-inset-bottom, 0px));
   }
   .page-hero {
     margin-bottom: 16px;
@@ -3068,6 +3151,12 @@ textarea {
   }
   .profile-id {
     flex-wrap: wrap;
+  }
+  .profile-banner > div:last-child {
+    width: 100%;
+  }
+  .profile-banner > div:last-child button {
+    flex: 1 1 140px;
   }
   .vehicle-work-heading,
   .vehicle-work-entry {
@@ -3131,11 +3220,22 @@ textarea {
     padding: 16px 14px;
   }
   .login-stage {
-    padding: 14px;
+    padding: 12px;
+    align-content: start;
+  }
+  .login-shell {
+    border-radius: var(--radius-lg);
   }
   .login-showcase,
   .login-panel {
     padding: 22px 18px;
+  }
+  .car-blueprint {
+    display: none;
+  }
+  .login-headline {
+    font-size: 1.55rem;
+    margin-top: 12px;
   }
   .profile-banner {
     padding: 18px 16px;
@@ -3146,10 +3246,26 @@ textarea {
     aspect-ratio: 1 / 1;
   }
   .record-card {
-    padding: 16px;
+    padding: 15px 14px;
   }
   .record-head {
     gap: 10px;
+  }
+  .pagination-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .wa-pill-prefix {
+    display: none;
+  }
+  .live-pill {
+    max-width: 124px;
+  }
+  .record-head > button {
+    width: 100%;
   }
 }
 
@@ -3180,6 +3296,12 @@ textarea {
   }
   .modal-actions button {
     width: 100%;
+  }
+}
+
+@media (max-width: 340px) {
+  .stats-grid {
+    grid-template-columns: 1fr;
   }
 }
 

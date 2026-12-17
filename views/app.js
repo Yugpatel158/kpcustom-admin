@@ -332,7 +332,8 @@ function updateSharedHeader() {
     $('headerWaPill').title = `WhatsApp: ${state.status}`;
   }
   if ($('headerWaText')) {
-    $('headerWaText').textContent = `WhatsApp: ${meta.shortLabel || state.status}`;
+    const label = esc(meta.shortLabel || state.status);
+    $('headerWaText').innerHTML = `<span class="wa-pill-prefix">WhatsApp: </span>${label}`;
   }
 
   const notifications = getHeaderNotifications();
@@ -1260,7 +1261,7 @@ function renderCustomers() {
             </div>
           </td>
           <td data-label="Actions">
-            <div style="display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;">
+            <div class="table-actions-row">
               <button type="button" class="secondary sm" data-action="edit-customer" data-id="${esc(j.id)}">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 Edit

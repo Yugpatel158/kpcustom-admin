@@ -305,7 +305,8 @@ function verifySameOriginPost(req, res, next) {
   }
 
   const origin = req.get('origin');
-  const host = req.get('host');
+  const rawHost = req.get('x-forwarded-host') || req.get('host') || '';
+  const host = rawHost.split(',')[0].trim();
   if (origin && host) {
     try {
       if (new URL(origin).host !== host) {
