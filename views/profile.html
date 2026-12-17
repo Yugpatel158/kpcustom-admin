@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Maintenance — KPCustom Detailing Studio</title>
+  <meta name="robots" content="noindex, nofollow">
+  <title>My Profile — KPCustom Detailing Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700&family=Unbounded:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body data-page="maintenance">
+<body data-page="profile">
   <div class="studio-backdrop" aria-hidden="true">
     <div class="studio-grid"></div>
   </div>
@@ -52,7 +53,7 @@
               Add Customer
             </span>
           </a>
-          <a href="/maintenance.html" class="side-link active" data-nav="maintenance">
+          <a href="/maintenance.html" class="side-link" data-nav="maintenance">
             <span class="side-link-inner">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
               Maintenance
@@ -66,7 +67,7 @@
           </a>
 
           <div class="nav-section-label">Account</div>
-          <a href="/profile.html" class="side-link" data-nav="profile">
+          <a href="/profile.html" class="side-link active" data-nav="profile">
             <span class="side-link-inner">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
               My Profile
@@ -100,7 +101,7 @@
             <div class="crumb">
               <span>KPCustom Detailing Studio</span>
               <span>/</span>
-              <strong>Maintenance</strong>
+              <strong>My Profile</strong>
             </div>
           </div>
 
@@ -119,79 +120,76 @@
 
         <div class="page-hero">
           <div>
-            <span class="eyebrow">Care Ledger</span>
-            <h1>Maintenance &amp; Client Records</h1>
-            <p>Track annual detailing inspections, mark completed bay visits, or pause customer notifications.</p>
+            <span class="eyebrow">Studio Account</span>
+            <h1>My Profile &amp; Preferences</h1>
+            <p>Manage advisor identity, intake defaults, session security, and local studio backups.</p>
           </div>
         </div>
 
-        <section class="studio-card">
-          <div class="toolbar">
-            <div class="search-wrap">
-              <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"/>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-              </svg>
-              <input id="search" type="search" placeholder="Search customer, vehicle, plate, or phone">
-              <button type="button" class="search-clear" data-clear-for="search" aria-label="Clear search" hidden>&times;</button>
-            </div>
-
-            <div class="filter-bar">
-              <div class="chip-row" id="jobFilters" role="group" aria-label="Filter by service">
-                <button type="button" class="chip-btn active" data-service-filter="ALL">All</button>
-                <button type="button" class="chip-btn" data-service-filter="PPF">PPF</button>
-                <button type="button" class="chip-btn" data-service-filter="Wrap">Wrap</button>
-                <button type="button" class="chip-btn" data-service-filter="Coating">Coating</button>
-              </div>
-
-              <div class="chip-row" id="maintenanceStatusFilters" role="group" aria-label="Filter by completion">
-                <button type="button" class="chip-btn active" data-maint-status="ALL">All Status</button>
-                <button type="button" class="chip-btn" data-maint-status="COMPLETED">Done by Us</button>
-                <button type="button" class="chip-btn" data-maint-status="PENDING">Pending</button>
-              </div>
+        <div class="profile-banner">
+          <div class="profile-id">
+            <div class="profile-avatar-lg" id="profileAvatarLg">KP</div>
+            <div>
+              <h2 id="profileDisplayHeading" style="font-family:var(--font-display); margin:0 0 4px; font-size:28px; font-weight:600;">Studio Admin</h2>
+              <p style="margin:0; color:#93c5fd; font-size:13.5px;">KPCustom Detailing Studio · Administrator Access · Active Session</p>
             </div>
           </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button id="exportBackup" type="button" class="btn-primary sm">Export JSON Backup</button>
+            <button id="profileLogout" type="button" class="dark-ghost sm" style="width:auto;">Sign out</button>
+          </div>
+        </div>
 
-          <div id="jobs" class="records-list"></div>
-        </section>
+        <div class="grid-equal">
+          <section class="studio-card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Advisor Settings</div>
+                <h2>Workspace preferences</h2>
+                <p class="card-desc">Saved locally in this browser for your studio workstation.</p>
+              </div>
+            </div>
+
+            <form id="profileForm" style="display:flex; flex-direction:column; gap:16px;">
+              <label>
+                Advisor display name
+                <input id="prefAdvisorName" name="advisorName" placeholder="Studio Admin" maxlength="40">
+              </label>
+
+              <label>
+                Default service package (Add Customer)
+                <select id="prefDefaultService" name="defaultService">
+                  <option value="PPF">PPF — Paint Protection Film</option>
+                  <option value="Wrap">Wrap — Bespoke Vinyl</option>
+                  <option value="Coating">Coating — 9H Ceramic</option>
+                </select>
+              </label>
+
+              <label>
+                Default maintenance duration
+                <select id="prefDefaultYears" name="defaultYears">
+                  <option value="3">3 Years</option>
+                  <option value="5">5 Years</option>
+                </select>
+              </label>
+
+              <button type="submit" class="btn-primary">Save preferences</button>
+            </form>
+          </section>
+
+          <section class="studio-card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Studio Diagnostics</div>
+                <h2>Atelier summary</h2>
+                <p class="card-desc">Live overview of studio storage and delivery metrics.</p>
+              </div>
+            </div>
+
+            <div class="info-list" id="profileSummary"></div>
+          </section>
+        </div>
       </main>
-    </div>
-  </div>
-
-  <div id="confirmModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="modal-card">
-      <h3 id="modalTitle">Confirm action</h3>
-      <p id="modalMessage"></p>
-      <div class="modal-actions">
-        <button id="modalCancel" type="button" class="secondary">Cancel</button>
-        <button id="modalConfirm" type="button" class="btn-primary">Confirm</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Complete Maintenance Visit Modal -->
-  <div id="completeModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="completeModalTitle">
-    <div class="modal-card">
-      <h3 id="completeModalTitle">Record maintenance done</h3>
-      <p id="completeModalSubtitle" style="margin-bottom:16px;"></p>
-      <form id="completeForm" style="display:flex; flex-direction:column; gap:14px;">
-        <label>
-          Work / detailing done by studio
-          <textarea id="completeWorkDone" name="workDone" rows="3" maxlength="300" required></textarea>
-        </label>
-        <label>
-          Done by (technician / advisor)
-          <input id="completeBy" name="completedBy" maxlength="60" required>
-        </label>
-        <label>
-          Completion date
-          <input id="completeDate" name="completedDate" type="date" required>
-        </label>
-        <div class="modal-actions" style="margin-top:4px;">
-          <button id="completeCancel" type="button" class="secondary">Cancel</button>
-          <button type="submit" class="btn-primary">Save as done</button>
-        </div>
-      </form>
     </div>
   </div>
 

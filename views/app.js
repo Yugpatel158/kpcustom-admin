@@ -80,16 +80,28 @@ function setNotice(message = '', type = 'error', targetId = 'notice') {
 }
 
 async function api(url, body) {
-  const r = await fetch(
-    '/api/' + url,
+  const options =
     body === undefined
-      ? {}
+      ? {
+          credentials: 'same-origin',
+          headers: { 'X-KP-Request': '1' },
+        }
       : {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-KP-Request': '1',
+          },
           body: JSON.stringify(body),
-        }
-  );
+        };
+
+  const r = await fetch('/api/' + url, options);
+  if (r.status === 401) {
+    const nextPath = location.pathname === '/' ? '' : '?next=' + encodeURIComponent(location.pathname);
+    location.replace('/' + nextPath);
+    throw Error('Session expired. Please sign in again.');
+  }
   if (!r.ok) {
     const err = await r.json().catch(() => ({}));
     throw Error(err.error || `Request failed (${r.status})`);
@@ -986,23 +998,9 @@ async function refresh(forceRender = false) {
   } catch {
     state = null;
     lastStateHash = '';
-    if (PAGE === 'overview') {
-      if ($('login')) $('login').hidden = false;
-      if ($('appShell')) $('appShell').hidden = true;
-    } else {
-      location.replace('/?next=' + encodeURIComponent(location.pathname));
-    }
+    const nextPath = PAGE === 'overview' ? '' : '?next=' + encodeURIComponent(location.pathname);
+    location.replace('/' + nextPath);
     return;
-  }
-
-  if (PAGE === 'overview' && $('login')) {
-    const params = new URLSearchParams(location.search);
-    const next = params.get('next');
-    if (next && /^\/[a-zA-Z0-9._/-]*$/.test(next) && !next.startsWith('//')) {
-      location.replace(next);
-      return;
-    }
-    $('login').hidden = true;
   }
 
   if ($('appShell')) $('appShell').hidden = false;
@@ -1024,44 +1022,6 @@ if ($('menuToggle') && $('sidebar') && $('sidebarScrim')) {
   $('sidebarScrim').addEventListener('click', () => toggleDrawer(false));
   $('sidebar').querySelectorAll('.side-link').forEach((link) => {
     link.addEventListener('click', () => toggleDrawer(false));
-  });
-}
-
-// Login page handlers
-if ($('togglePwd') && $('loginPassword')) {
-  $('togglePwd').addEventListener('click', () => {
-    const input = $('loginPassword');
-    const showing = input.type === 'text';
-    input.type = showing ? 'password' : 'text';
-    $('togglePwd').setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-  });
-}
-
-if ($('loginForm')) {
-  $('loginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const submitBtn = $('loginSubmit');
-    const card = $('loginCard');
-    submitBtn.disabled = true;
-    try {
-      await api('login', Object.fromEntries(new FormData(e.target)));
-      setNotice('', 'error', 'loginNotice');
-      e.target.reset();
-      await refresh(true);
-    } catch (err) {
-      setNotice(
-        err.message === 'Request failed (401)' ? 'Invalid administrator password. Please try again.' : err.message,
-        'error',
-        'loginNotice'
-      );
-      if (card) {
-        card.classList.remove('shake');
-        void card.offsetWidth;
-        card.classList.add('shake');
-      }
-    } finally {
-      submitBtn.disabled = false;
-    }
   });
 }
 

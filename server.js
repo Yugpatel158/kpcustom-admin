@@ -7,23 +7,69 @@ const crypto = require('crypto');
 const { DB_NAME, hasMongoUri, getClientPromise, getDb, getCollections } = require('./db');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
+const VIEWS_DIR = path.join(__dirname, 'views');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const SESSION_COOKIE_NAME = 'kpcustom_sid';
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 if (!process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET) {
   throw new Error('Set ADMIN_PASSWORD and SESSION_SECRET in environment variables.');
 }
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
-app.use(express.json());
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' https://fonts.gstatic.com",
+      "img-src 'self' data:",
+      "connect-src 'self'",
+      "object-src 'none'",
+      "base-uri 'self'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join('; ')
+  );
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
+app.use(express.json({ limit: '64kb' }));
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body.' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request payload too large.' });
+  }
+  next(err);
+});
 
 const sessionConfig = {
+  name: SESSION_COOKIE_NAME,
   secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
     sameSite: 'lax',
-    secure: 'auto',
+    secure: IS_VERCEL ? true : 'auto',
     maxAge: 86400000,
   },
 };
@@ -63,6 +109,148 @@ const SERVICE_LABELS = {
   Coating: '9H Ceramic Coating',
 };
 
+const PROTECTED_PAGES = {
+  '/customers.html': 'customers.html',
+  '/add-customer.html': 'add-customer.html',
+  '/maintenance.html': 'maintenance.html',
+  '/whatsapp.html': 'whatsapp.html',
+  '/profile.html': 'profile.html',
+};
+
+const memoryLoginAttempts = new Map();
+
+function isAdmin(req) {
+  return Boolean(req.session && req.session.admin === true);
+}
+
+function getClientIp(req) {
+  return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 128);
+}
+
+function verifyAdminPassword(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  const candidateHash = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+  const expectedHash = crypto.createHash('sha256').update(process.env.ADMIN_PASSWORD, 'utf8').digest();
+  return crypto.timingSafeEqual(candidateHash, expectedHash);
+}
+
+async function getLoginRateStatus(ip) {
+  const now = Date.now();
+  if (hasMongoUri()) {
+    try {
+      const db = await getDb();
+      const col = db.collection('login_attempts');
+      const doc = await col.findOne({ ip });
+      if (!doc || !doc.resetAt || doc.resetAt <= now) {
+        return { blocked: false, retryAfterSec: 0 };
+      }
+      if (doc.count >= MAX_LOGIN_ATTEMPTS) {
+        return {
+          blocked: true,
+          retryAfterSec: Math.max(1, Math.ceil((doc.resetAt - now) / 1000)),
+        };
+      }
+      return { blocked: false, retryAfterSec: 0 };
+    } catch (err) {
+      console.error('Rate-limit read error:', err.message);
+    }
+  }
+
+  const entry = memoryLoginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    memoryLoginAttempts.delete(ip);
+    return { blocked: false, retryAfterSec: 0 };
+  }
+  if (entry.count >= MAX_LOGIN_ATTEMPTS) {
+    return {
+      blocked: true,
+      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+    };
+  }
+  return { blocked: false, retryAfterSec: 0 };
+}
+
+async function recordFailedLogin(ip) {
+  const now = Date.now();
+  const nextResetAt = now + LOGIN_WINDOW_MS;
+
+  if (hasMongoUri()) {
+    try {
+      const db = await getDb();
+      const col = db.collection('login_attempts');
+      const existing = await col.findOne({ ip });
+      if (!existing || !existing.resetAt || existing.resetAt <= now) {
+        await col.updateOne(
+          { ip },
+          { $set: { ip, count: 1, resetAt: nextResetAt, expireAt: new Date(nextResetAt) } },
+          { upsert: true }
+        );
+      } else {
+        await col.updateOne({ ip }, { $inc: { count: 1 } });
+      }
+      return;
+    } catch (err) {
+      console.error('Rate-limit write error:', err.message);
+    }
+  }
+
+  const entry = memoryLoginAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    memoryLoginAttempts.set(ip, { count: 1, resetAt: nextResetAt });
+  } else {
+    entry.count += 1;
+  }
+}
+
+async function clearFailedLogins(ip) {
+  memoryLoginAttempts.delete(ip);
+  if (hasMongoUri()) {
+    try {
+      const db = await getDb();
+      await db.collection('login_attempts').deleteOne({ ip });
+    } catch (err) {
+      console.error('Rate-limit clear error:', err.message);
+    }
+  }
+}
+
+function verifySameOriginPost(req, res, next) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+
+  const secFetchSite = req.get('sec-fetch-site');
+  if (secFetchSite && secFetchSite === 'cross-site') {
+    return res.status(403).json({ error: 'Forbidden cross-site request.' });
+  }
+
+  const origin = req.get('origin');
+  const host = req.get('host');
+  if (origin && host) {
+    try {
+      if (new URL(origin).host !== host) {
+        return res.status(403).json({ error: 'Forbidden origin.' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Invalid origin.' });
+    }
+  }
+
+  if (req.get('x-kp-request') !== '1') {
+    return res.status(403).json({ error: 'Missing required request header.' });
+  }
+
+  next();
+}
+
+function setNoStore(res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+}
+
+function sendNoStoreFile(res, filePath) {
+  setNoStore(res);
+  res.sendFile(filePath);
+}
+
 function formatDisplayDate(iso) {
   return new Intl.DateTimeFormat('en-IN', {
     timeZone: 'UTC',
@@ -92,40 +280,90 @@ function anniversary(date, n) {
 function requireDbConfig(res) {
   if (IS_VERCEL && !hasMongoUri()) {
     res.status(503).json({
-      error: 'Database not configured. Set MONGODB_URI in Vercel Environment Variables.',
+      error: 'Database not configured.',
     });
     return false;
   }
   return true;
 }
 
+function validateSafeId(req, res, next) {
+  if (typeof req.params.id !== 'string' || !SAFE_ID_RE.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid identifier.' });
+  }
+  next();
+}
+
+app.use('/api', (req, res, next) => {
+  setNoStore(res);
+  next();
+});
+
+app.use('/api', verifySameOriginPost);
+
 app.get('/api/health', async (req, res) => {
   if (!requireDbConfig(res)) return;
   if (!hasMongoUri()) {
-    return res.json({ ok: true, db: 'local-json', vercel: false });
+    return res.json({ ok: true });
   }
   try {
     const db = await getDb();
     await db.command({ ping: 1 });
-    res.json({ ok: true, db: 'connected', vercel: IS_VERCEL });
+    res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    console.error('Health check failed:', err.message);
+    res.status(500).json({ ok: false });
   }
 });
 
-app.post('/api/login', (req, res) => {
-  if (req.body.password !== process.env.ADMIN_PASSWORD) return res.sendStatus(401);
+app.post('/api/login', async (req, res) => {
+  const ip = getClientIp(req);
+  const rate = await getLoginRateStatus(ip);
+  if (rate.blocked) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    const mins = Math.ceil(rate.retryAfterSec / 60);
+    return res.status(429).json({
+      error: `Too many failed login attempts. Please try again in ${mins} minute${mins === 1 ? '' : 's'}.`,
+    });
+  }
+
+  const password = req.body && typeof req.body.password === 'string' ? req.body.password : '';
+  if (!verifyAdminPassword(password)) {
+    await recordFailedLogin(ip);
+    return res.sendStatus(401);
+  }
+
+  await clearFailedLogins(ip);
   req.session.regenerate((e) => {
-    if (e) return res.sendStatus(500);
+    if (e) {
+      console.error('Session regenerate error:', e.message);
+      return res.sendStatus(500);
+    }
     req.session.admin = true;
-    if (wa.getState().status === 'Connected') wa.processQueue();
-    res.json({ ok: true });
+    req.session.save((saveErr) => {
+      if (saveErr) {
+        console.error('Session save error:', saveErr.message);
+        return res.sendStatus(500);
+      }
+      if (wa.getState().status === 'Connected') wa.processQueue();
+      res.json({ ok: true });
+    });
   });
 });
 
-app.use('/api', (req, res, next) => (req.session && req.session.admin ? next() : res.sendStatus(401)));
+app.use('/api', (req, res, next) => (isAdmin(req) ? next() : res.sendStatus(401)));
 
-app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
+app.post('/api/logout', (req, res) => {
+  const isHttps = IS_VERCEL || req.secure || req.headers['x-forwarded-proto'] === 'https';
+  req.session.destroy(() => {
+    res.clearCookie(SESSION_COOKIE_NAME, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+    });
+    res.json({ ok: true });
+  });
+});
 
 app.get('/api/state', async (req, res) => {
   if (!requireDbConfig(res)) return;
@@ -135,9 +373,15 @@ app.get('/api/state', async (req, res) => {
       jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
       messages.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
     ]);
-    res.json({ ...wa.getState(), storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)', jobs: jobList, messages: msgList });
+    res.json({
+      ...wa.getState(),
+      storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
+      jobs: jobList,
+      messages: msgList,
+    });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('State load error:', err.message);
+    res.status(500).json({ error: 'Unable to load studio state.' });
   }
 });
 
@@ -155,27 +399,44 @@ app.post('/api/disconnect', async (req, res) => {
     await wa.disconnect();
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('WhatsApp disconnect error:', err.message);
+    res.status(500).json({ error: 'Unable to disconnect WhatsApp session.' });
   }
 });
 
 function validateJobInput(body, { requireConsent = true } = {}) {
-  let { name, phone, vehicle, plate, service, date, years, consent, customMessage } = body || {};
-  name = String(name || '').trim();
-  vehicle = String(vehicle || '').trim();
-  plate = String(plate || '').trim().toUpperCase();
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const { name: rawName, phone: rawPhone, vehicle: rawVehicle, plate: rawPlate, service, date, years, consent, customMessage } = body;
+
+  if (
+    typeof rawName !== 'string' ||
+    typeof rawPhone !== 'string' ||
+    typeof rawVehicle !== 'string' ||
+    typeof rawPlate !== 'string' ||
+    typeof service !== 'string' ||
+    typeof date !== 'string' ||
+    (customMessage !== undefined && typeof customMessage !== 'string')
+  ) {
+    return null;
+  }
+
+  const name = rawName.trim();
+  const vehicle = rawVehicle.trim();
+  const plate = rawPlate.trim().toUpperCase();
   const note = String(customMessage || '').trim().slice(0, 400);
-  phone = String(phone || '').replace(/\D/g, '');
+  let phone = rawPhone.replace(/\D/g, '');
   if (phone.length === 10) phone = '91' + phone;
 
   if (
     name.length < 2 ||
+    name.length > 100 ||
     vehicle.length < 2 ||
+    vehicle.length > 100 ||
     !/^[A-Z0-9 -]{4,15}$/.test(plate) ||
     !/^91\d{10}$/.test(phone) ||
     !['PPF', 'Wrap', 'Coating'].includes(service) ||
     ![3, 5].includes(Number(years)) ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(date || '') ||
+    !ISO_DATE_RE.test(date) ||
     !Number.isFinite(Date.parse(date)) ||
     (requireConsent && consent !== true)
   ) {
@@ -303,11 +564,12 @@ app.post('/api/jobs', async (req, res) => {
     wa.processQueue();
     res.json(job);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Create job error:', err.message);
+    res.status(500).json({ error: 'Unable to save service record.' });
   }
 });
 
-app.post('/api/jobs/:id/update', async (req, res) => {
+app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
   const valid = validateJobInput(req.body, { requireConsent: false });
   if (!valid) {
@@ -358,7 +620,6 @@ app.post('/api/jobs/:id/update', async (req, res) => {
 
     await jobs.updateOne({ id: req.params.id }, updateDoc);
 
-    // Keep queued/non-sent messages synced with the updated phone and details
     await messages.updateMany(
       { jobId: req.params.id, status: { $in: ['pending', 'review', 'sending', 'cancelled'] } },
       { $set: { phone } }
@@ -411,11 +672,12 @@ app.post('/api/jobs/:id/update', async (req, res) => {
     wa.processQueue();
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Update job error:', err.message);
+    res.status(500).json({ error: 'Unable to update service record.' });
   }
 });
 
-app.post('/api/jobs/:id/optout', async (req, res) => {
+app.post('/api/jobs/:id/optout', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { jobs, messages } = await getCollections();
@@ -427,11 +689,12 @@ app.post('/api/jobs/:id/optout', async (req, res) => {
     );
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Opt-out error:', err.message);
+    res.status(500).json({ error: 'Unable to cancel notifications.' });
   }
 });
 
-app.post('/api/jobs/:id/optin', async (req, res) => {
+app.post('/api/jobs/:id/optin', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { jobs, messages } = await getCollections();
@@ -444,19 +707,26 @@ app.post('/api/jobs/:id/optin', async (req, res) => {
     wa.processQueue();
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Opt-in error:', err.message);
+    res.status(500).json({ error: 'Unable to reactivate notifications.' });
   }
 });
 
-app.post('/api/jobs/:id/complete', async (req, res) => {
+app.post('/api/jobs/:id/complete', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
+  const due = req.body && typeof req.body.due === 'string' ? req.body.due.trim() : '';
+  if (!ISO_DATE_RE.test(due)) {
+    return res.status(400).json({ error: 'Valid due date is required.' });
+  }
+
   try {
     const { jobs } = await getCollections();
-    const completedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body.completedDate || ''))
-      ? req.body.completedDate
-      : day();
-    const work = String(req.body.workDone || '').trim().slice(0, 300);
-    const by = String(req.body.completedBy || '').trim().slice(0, 60);
+    const completedDate =
+      typeof req.body.completedDate === 'string' && ISO_DATE_RE.test(req.body.completedDate)
+        ? req.body.completedDate
+        : day();
+    const work = typeof req.body.workDone === 'string' ? req.body.workDone.trim().slice(0, 300) : '';
+    const by = typeof req.body.completedBy === 'string' ? req.body.completedBy.trim().slice(0, 60) : '';
 
     const setFields = {
       'maintenance.$.completed': true,
@@ -467,17 +737,18 @@ app.post('/api/jobs/:id/complete', async (req, res) => {
     if (by) setFields['maintenance.$.completedBy'] = by;
 
     const upd = await jobs.updateOne(
-      { id: req.params.id, 'maintenance.due': req.body.due },
+      { id: req.params.id, 'maintenance.due': due },
       { $set: setFields }
     );
     if (!upd.matchedCount) return res.sendStatus(404);
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Complete maintenance error:', err.message);
+    res.status(500).json({ error: 'Unable to save maintenance details.' });
   }
 });
 
-app.post('/api/messages/:id/retry', async (req, res) => {
+app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { messages } = await getCollections();
@@ -489,13 +760,52 @@ app.post('/api/messages/:id/retry', async (req, res) => {
     wa.processQueue();
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Retry message error:', err.message);
+    res.status(500).json({ error: 'Unable to retry message.' });
   }
 });
 
-if (!IS_VERCEL) {
-  app.use(express.static(path.join(__dirname, 'public')));
-}
+// Public login & authenticated studio views
+app.get('/', (req, res) => {
+  const file = isAdmin(req) ? 'index.html' : 'login.html';
+  sendNoStoreFile(res, path.join(VIEWS_DIR, file));
+});
+
+app.get('/index.html', (req, res) => {
+  res.redirect('/');
+});
+
+app.get(['/login', '/login.html'], (req, res) => {
+  if (isAdmin(req)) return res.redirect('/');
+  sendNoStoreFile(res, path.join(VIEWS_DIR, 'login.html'));
+});
+
+app.get('/app.js', (req, res) => {
+  setNoStore(res);
+  if (!isAdmin(req)) {
+    return res.status(401).type('application/javascript').send('// Authentication required');
+  }
+  res.sendFile(path.join(VIEWS_DIR, 'app.js'));
+});
+
+app.get(Object.keys(PROTECTED_PAGES), (req, res) => {
+  if (!isAdmin(req)) {
+    return res.redirect('/?next=' + encodeURIComponent(req.path));
+  }
+  sendNoStoreFile(res, path.join(VIEWS_DIR, PROTECTED_PAGES[req.path]));
+});
+
+app.use(express.static(PUBLIC_DIR));
+
+app.use((req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Not found.' });
+  }
+  if (!isAdmin(req)) {
+    return res.redirect('/');
+  }
+  res.status(404).send('Not found');
+});
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT || 3000);

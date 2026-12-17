@@ -61,6 +61,8 @@ async function ensureIndexes(db) {
       db.collection('messages').createIndex({ id: 1 }, { unique: true }),
       db.collection('messages').createIndex({ jobId: 1 }),
       db.collection('messages').createIndex({ status: 1, due: 1 }),
+      db.collection('login_attempts').createIndex({ ip: 1 }, { unique: true }),
+      db.collection('login_attempts').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
     ]).catch((err) => {
       cache.indexesPromise = null;
       throw err;

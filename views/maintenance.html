@@ -3,115 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KPCustom Detailing Studio — Overview &amp; Studio Gate</title>
+  <meta name="robots" content="noindex, nofollow">
+  <title>Maintenance — KPCustom Detailing Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700&family=Unbounded:wght@700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body data-page="overview">
+<body data-page="maintenance">
   <div class="studio-backdrop" aria-hidden="true">
     <div class="studio-grid"></div>
   </div>
 
-  <!-- =========================================================
-       LOGIN PAGE (SHOWN WHEN UNAUTHENTICATED)
-       ========================================================= -->
-  <section id="login" class="login-stage" hidden>
-    <div class="login-shell" id="loginCard">
-      <div class="login-showcase">
-        <div>
-          <span class="eyebrow">Atelier Operations Suite</span>
-          <h2 class="login-headline">
-            Precision care for <span class="accent-text">concours-grade</span> vehicles.
-          </h2>
-          <p class="login-copy">
-            Register PPF, bespoke wraps, and ceramic coatings, track annual maintenance inspections, and manage automated WhatsApp client care.
-          </p>
-        </div>
-
-        <div class="car-blueprint" aria-hidden="true">
-          <div class="blueprint-scan"></div>
-          <svg viewBox="0 0 560 140" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="carBlue" x1="24" y1="70" x2="536" y2="70" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#2563eb" stop-opacity="0.35"/>
-                <stop offset="50%" stop-color="#dbeafe" stop-opacity="0.95"/>
-                <stop offset="100%" stop-color="#2563eb" stop-opacity="0.35"/>
-              </linearGradient>
-            </defs>
-            <path d="M44 96H22C18 96 16 93 17 89L23 72C25 66 31 62 39 60L128 50L212 24C235 17 268 15 304 18L392 44L492 56C514 59 532 69 540 83C543 89 539 96 531 96H488" stroke="url(#carBlue)" stroke-width="2" stroke-linecap="round"/>
-            <path d="M138 51L218 29C245 22 276 21 305 24L378 46" stroke="rgba(255,255,255,0.24)" stroke-width="1.3" stroke-linecap="round"/>
-            <path d="M156 96H402" stroke="rgba(255,255,255,0.16)" stroke-width="1.5"/>
-            <circle cx="114" cy="96" r="24" stroke="url(#carBlue)" stroke-width="2"/>
-            <circle cx="114" cy="96" r="11" stroke="rgba(255,255,255,0.28)" stroke-width="1.3"/>
-            <circle cx="445" cy="96" r="24" stroke="url(#carBlue)" stroke-width="2"/>
-            <circle cx="445" cy="96" r="11" stroke="rgba(255,255,255,0.28)" stroke-width="1.3"/>
-            <line x1="20" y1="122" x2="540" y2="122" stroke="rgba(147,197,253,0.25)" stroke-width="1" stroke-dasharray="4 6"/>
-          </svg>
-        </div>
-
-        <div class="craft-pillars">
-          <div class="pillar">
-            <strong>PPF · Wrap · 9H</strong>
-            <span>3 &amp; 5-year service ledgers</span>
-          </div>
-          <div class="pillar">
-            <strong>WhatsApp Desk</strong>
-            <span>7-day pre-due reminders</span>
-          </div>
-          <div class="pillar">
-            <strong>Multi-Page CRM</strong>
-            <span>Dedicated studio workflows</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="login-panel">
-        <div style="margin-bottom: 18px;">
-          <span class="eyebrow">KPCustom Detailing Studio</span>
-        </div>
-        <h1>Studio management</h1>
-        <p class="panel-sub">Sign in with your administrator password to access the studio workspace.</p>
-
-        <div id="loginNotice" class="notice-banner" role="status" aria-live="polite"></div>
-
-        <form id="loginForm" class="login-form">
-          <label>
-            Admin password
-            <div class="password-field">
-              <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter studio password" required>
-              <button id="togglePwd" type="button" class="icon-btn" aria-label="Show password" title="Show password">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                  <circle cx="12" cy="12" r="3"/>
-                </svg>
-              </button>
-            </div>
-          </label>
-          <button id="loginSubmit" type="submit" class="btn-primary">
-            <span>Sign in to Studio</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <line x1="5" y1="12" x2="19" y2="12"/>
-              <polyline points="12 5 19 12 12 19"/>
-            </svg>
-          </button>
-        </form>
-
-        <div class="login-footer-note">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-          </svg>
-          <span>Protected HTTP-only session · Local detailing desk</span>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- =========================================================
-       AUTHENTICATED MULTI-PAGE WORKSPACE
-       ========================================================= -->
   <div id="appShell" class="app-layout" hidden>
     <div id="sidebarScrim" class="sidebar-scrim"></div>
 
@@ -132,7 +35,7 @@
 
         <nav class="side-nav" aria-label="Studio pages">
           <div class="nav-section-label">Workspace</div>
-          <a href="/" class="side-link active" data-nav="overview">
+          <a href="/" class="side-link" data-nav="overview">
             <span class="side-link-inner">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
               Overview
@@ -150,7 +53,7 @@
               Add Customer
             </span>
           </a>
-          <a href="/maintenance.html" class="side-link" data-nav="maintenance">
+          <a href="/maintenance.html" class="side-link active" data-nav="maintenance">
             <span class="side-link-inner">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
               Maintenance
@@ -198,7 +101,7 @@
             <div class="crumb">
               <span>KPCustom Detailing Studio</span>
               <span>/</span>
-              <strong>Overview</strong>
+              <strong>Maintenance</strong>
             </div>
           </div>
 
@@ -217,73 +120,45 @@
 
         <div class="page-hero">
           <div>
-            <span class="eyebrow">Operations Command</span>
-            <h1>Studio Overview</h1>
-            <p>Live pulse across PPF, bespoke wraps, ceramic coating inspections, and WhatsApp dispatch.</p>
+            <span class="eyebrow">Care Ledger</span>
+            <h1>Maintenance &amp; Client Records</h1>
+            <p>Track annual detailing inspections, mark completed bay visits, or pause customer notifications.</p>
           </div>
         </div>
 
-        <div class="stats-grid" id="stats"></div>
-
-        <section class="studio-card" style="margin-bottom: 24px;">
-          <div class="card-header">
-            <div>
-              <div class="card-kicker">Weekly Schedule</div>
-              <h2>This week's maintenance services</h2>
-              <p class="card-desc" id="weekRangeLabel">Annual inspections scheduled for this week.</p>
+        <section class="studio-card">
+          <div class="toolbar">
+            <div class="search-wrap">
+              <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input id="search" type="search" placeholder="Search customer, vehicle, plate, or phone">
+              <button type="button" class="search-clear" data-clear-for="search" aria-label="Clear search" hidden>&times;</button>
             </div>
-            <a href="/maintenance.html" class="btn btn-secondary sm">Full schedule</a>
+
+            <div class="filter-bar">
+              <div class="chip-row" id="jobFilters" role="group" aria-label="Filter by service">
+                <button type="button" class="chip-btn active" data-service-filter="ALL">All</button>
+                <button type="button" class="chip-btn" data-service-filter="PPF">PPF</button>
+                <button type="button" class="chip-btn" data-service-filter="Wrap">Wrap</button>
+                <button type="button" class="chip-btn" data-service-filter="Coating">Coating</button>
+              </div>
+
+              <div class="chip-row" id="maintenanceStatusFilters" role="group" aria-label="Filter by completion">
+                <button type="button" class="chip-btn active" data-maint-status="ALL">All Status</button>
+                <button type="button" class="chip-btn" data-maint-status="COMPLETED">Done by Us</button>
+                <button type="button" class="chip-btn" data-maint-status="PENDING">Pending</button>
+              </div>
+            </div>
           </div>
-          <div id="overviewWeekMaintenance" class="records-list"></div>
+
+          <div id="jobs" class="records-list"></div>
         </section>
-
-        <div class="quick-actions">
-          <a href="/customers.html" class="action-tile">
-            <strong>Customers</strong>
-            <span>View all clients, car numbers, services &amp; tenures</span>
-          </a>
-          <a href="/add-customer.html" class="action-tile">
-            <strong>Add Customer</strong>
-            <span>Register a completed detailing bay job &amp; schedule care</span>
-          </a>
-          <a href="/maintenance.html" class="action-tile">
-            <strong>Maintenance Schedule</strong>
-            <span>Search clients, inspect timelines &amp; mark visits complete</span>
-          </a>
-          <a href="/whatsapp.html" class="action-tile">
-            <strong>WhatsApp Gateway</strong>
-            <span>Link business phone via QR &amp; review delivery logs</span>
-          </a>
-        </div>
-
-        <div class="grid-equal">
-          <section class="studio-card">
-            <div class="card-header">
-              <div>
-                <div class="card-kicker">Recent Intake</div>
-                <h2>Latest vehicles</h2>
-              </div>
-              <a href="/maintenance.html" class="btn btn-secondary sm">View all</a>
-            </div>
-            <div id="overviewJobs" class="records-list"></div>
-          </section>
-
-          <section class="studio-card">
-            <div class="card-header">
-              <div>
-                <div class="card-kicker">Concierge Feed</div>
-                <h2>Recent notifications</h2>
-              </div>
-              <a href="/whatsapp.html" class="btn btn-secondary sm">Open WhatsApp</a>
-            </div>
-            <div id="overviewMessages" class="records-list"></div>
-          </section>
-        </div>
       </main>
     </div>
   </div>
 
-  <!-- Confirmation Modal -->
   <div id="confirmModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-card">
       <h3 id="modalTitle">Confirm action</h3>
