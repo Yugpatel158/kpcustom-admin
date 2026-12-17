@@ -122,7 +122,7 @@
           <div>
             <span class="eyebrow">Service Intake</span>
             <h1>Add Customer &amp; Vehicle</h1>
-            <p>Onboard a completed detailing service and schedule automatic annual WhatsApp reminders.</p>
+            <p>Register detailing packages with annual reminders or one-time services with a single WhatsApp message.</p>
           </div>
         </div>
 
@@ -132,7 +132,7 @@
               <div>
                 <div class="card-kicker">Vehicle &amp; Client Details</div>
                 <h2>New service entry</h2>
-                <p class="card-desc">Saved securely to the studio database and triggers automated care reminders.</p>
+                <p id="serviceEntryDescription" class="card-desc">Saved securely to the studio database with annual care reminders.</p>
               </div>
             </div>
 
@@ -164,29 +164,23 @@
                 <span class="field-error" data-error-for="plate"></span>
               </label>
 
-              <div class="full">
-                <label style="margin-bottom: 7px;"><span>Service package <span style="color:var(--rose);">*</span></span></label>
-                <select name="service" id="serviceSelect" class="sr-select" tabindex="-1" aria-hidden="true">
-                  <option value="PPF">PPF</option>
-                  <option value="Wrap">Wrap</option>
-                  <option value="Coating">Coating</option>
+              <label class="full">
+                <span>Service package <span style="color:var(--rose);">*</span></span>
+                <select name="service" id="serviceSelect" required>
+                  <option value="" disabled selected>Select a service package</option>
+                  <option value="PPF">Paint Protection Film (PPF)</option>
+                  <option value="Coating">Graphene Coating</option>
+                  <option value="Wrap">Vinyl Wraps</option>
+                  <option value="Modification">Modification</option>
+                  <option value="Restoration">Restoration</option>
+                  <option value="BuffingPolishing">Buffing &amp; Polishing</option>
+                  <option value="DeepCleaning">Deep Cleaning</option>
+                  <option value="AccidentalWorks">Accidental Works</option>
+                  <option value="PremiumWash">Premium Wash</option>
+                  <option value="DentingPainting">Denting / Painting</option>
                 </select>
-                <div class="seg-group" id="servicePills" role="group" aria-label="Service package">
-                  <button type="button" class="seg-btn active" data-service-choice="PPF">
-                    <strong>PPF</strong>
-                    <span>Paint Protection</span>
-                  </button>
-                  <button type="button" class="seg-btn" data-service-choice="Wrap">
-                    <strong>Wrap</strong>
-                    <span>Bespoke Vinyl</span>
-                  </button>
-                  <button type="button" class="seg-btn" data-service-choice="Coating">
-                    <strong>Coating</strong>
-                    <span>9H Ceramic</span>
-                  </button>
-                </div>
                 <span class="field-error" data-error-for="service"></span>
-              </div>
+              </label>
 
               <label>
                 <span>Completion date <span style="color:var(--rose);">*</span></span>
@@ -194,22 +188,17 @@
                 <span class="field-error" data-error-for="date"></span>
               </label>
 
-              <div>
-                <label style="margin-bottom: 7px;"><span>Free annual maintenance <span style="color:var(--rose);">*</span></span></label>
-                <select name="years" id="yearsSelect" class="sr-select" tabindex="-1" aria-hidden="true">
-                  <option value="3">3</option>
-                  <option value="5">5</option>
+              <div id="tenureField">
+                <label for="yearsSelect">
+                  <span>Annual maintenance tenure <span id="tenureRequiredMark" style="color:var(--rose);">*</span></span>
+                </label>
+                <select name="years" id="yearsSelect" required>
+                  <option value="" disabled selected>Choose tenure</option>
+                  <option value="0">No annual maintenance</option>
+                  <option value="3">3 years</option>
+                  <option value="5">5 years</option>
                 </select>
-                <div class="seg-group two" id="yearsPills" role="group" aria-label="Maintenance package years">
-                  <button type="button" class="seg-btn active" data-years-choice="3">
-                    <strong>3 Years</strong>
-                    <span>3 annual visits</span>
-                  </button>
-                  <button type="button" class="seg-btn" data-years-choice="5">
-                    <strong>5 Years</strong>
-                    <span>5 annual visits</span>
-                  </button>
-                </div>
+                <span id="tenureHelp" class="label-hint"></span>
                 <span class="field-error" data-error-for="years"></span>
               </div>
 
@@ -222,7 +211,7 @@
               <div class="full">
                 <label class="consent-box" id="consentBox">
                   <input name="consent" type="checkbox" required>
-                  <span>Customer consents to receive WhatsApp service completion &amp; annual maintenance reminders. <span style="color:var(--rose);">*</span></span>
+                  <span><span id="consentDescription">Customer consents to receive WhatsApp service completion and annual maintenance reminders.</span> <span style="color:var(--rose);">*</span></span>
                 </label>
                 <span class="field-error" data-error-for="consent" style="margin-top:6px;"></span>
               </div>
@@ -234,7 +223,7 @@
           </section>
 
           <aside class="preview-card">
-            <span class="eyebrow" style="background: rgba(147,197,253,0.16); border-color: rgba(147,197,253,0.4); color:#bfdbfe;">Live Care Certificate Preview</span>
+            <span id="previewEyebrow" class="eyebrow" style="background: rgba(147,197,253,0.16); border-color: rgba(147,197,253,0.4); color:#bfdbfe;">Live Care Certificate Preview</span>
             <h2 id="prevVehicle" style="font-family: var(--font-display); margin: 14px 0 4px; font-size: 28px; font-weight: 600;">Vehicle Model</h2>
             <p id="prevOwner" style="margin:0; color:#9eb0c9; font-size:14px;">Customer Name · +91...</p>
             <div id="prevPlate" class="preview-plate">MH01AB1234</div>

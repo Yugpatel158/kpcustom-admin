@@ -118,11 +118,23 @@
       <main class="page-content">
         <div id="notice" class="notice-banner" role="status" aria-live="polite"></div>
 
-        <div class="page-hero">
+        <div class="page-hero wa-page-hero">
           <div>
             <span class="eyebrow">Concierge Gateway</span>
-            <h1>WhatsApp &amp; Notification Queue</h1>
-            <p>Link your authorized business phone and monitor scheduled maintenance dispatches.</p>
+            <h1>WhatsApp connection</h1>
+            <p>Manage your linked studio number, pairing session, and connection status.</p>
+          </div>
+          <div class="wa-hero-note">
+            <div class="wa-hero-note-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+              </svg>
+            </div>
+            <div>
+              <span>BUSINESS MESSAGING</span>
+              <strong>One studio line</strong>
+              <small>Service updates · Care reminders</small>
+            </div>
           </div>
         </div>
 
@@ -203,17 +215,18 @@
                     <polyline points="9 12 11 14 15 10"/>
                   </svg>
                 </div>
-                <span class="wa-connected-kicker">Verified Concierge Line</span>
+                <span class="wa-connected-kicker">WhatsApp connected</span>
                 <h3 id="waAccountName">Studio WhatsApp</h3>
-                <p id="waAccountPhone" class="mono-meta" style="color:#bfdbfe; font-size:14px;">Active Device</p>
+                <div class="wa-account-number">
+                  <span class="wa-account-number-label">LINKED WHATSAPP NUMBER</span>
+                  <strong id="waAccountPhone" class="wa-account-number-value mono-meta">Number unavailable</strong>
+                </div>
                 <div class="wa-steps-mini">
                   <span>Auto-Dispatch Live</span>
                   <span>15s Queue Sync</span>
                 </div>
               </div>
             </div>
-
-            <div id="waQueueBanner" class="notice-banner" data-type="info" hidden style="margin:14px 0;"></div>
 
             <div class="wa-action-bar">
               <button id="connect" type="button" class="btn-primary">Link WhatsApp device</button>
@@ -223,25 +236,6 @@
             <p class="wa-footnote">
               Admin logout only closes dashboard access; Unlink WhatsApp disconnects the paired phone session.
             </p>
-          </section>
-
-          <section class="studio-card">
-            <div class="card-header">
-              <div>
-                <div class="card-kicker">Dispatch Log</div>
-                <h2>Notification history</h2>
-                <p class="card-desc">Active, due, and sent notifications. Future 3 &amp; 5-year reminders enter the queue 7 days before due date.</p>
-              </div>
-
-              <div class="chip-row" id="msgFilters" role="group" aria-label="Filter notifications">
-                <button type="button" class="chip-btn active" data-msg-filter="ALL">All</button>
-                <button type="button" class="chip-btn" data-msg-filter="pending">Pending</button>
-                <button type="button" class="chip-btn" data-msg-filter="sent">Sent</button>
-                <button type="button" class="chip-btn" data-msg-filter="review">Review</button>
-              </div>
-            </div>
-
-            <div id="messages" class="records-list"></div>
           </section>
         </div>
       </main>

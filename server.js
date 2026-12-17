@@ -103,16 +103,26 @@ if (!IS_VERCEL) {
   wa = createWhatsAppManager({ getCollections, day });
 }
 
+const ONE_TIME_SERVICE = 'DentingPainting';
 const SERVICE_LABELS = {
   PPF: 'Paint Protection Film (PPF)',
-  Wrap: 'Bespoke Vinyl Wrap',
-  Coating: '9H Ceramic Coating',
+  Wrap: 'Vinyl Wraps',
+  Coating: 'Graphene Coating',
+  Modification: 'Modification',
+  Restoration: 'Restoration',
+  BuffingPolishing: 'Buffing & Polishing',
+  DeepCleaning: 'Deep Cleaning',
+  AccidentalWorks: 'Accidental Works',
+  PremiumWash: 'Premium Wash',
+  [ONE_TIME_SERVICE]: 'Denting / Painting',
 };
+const SERVICES_WITH_REQUIRED_TENURE = ['PPF', 'Coating'];
 
 const PROTECTED_PAGES = {
   '/customers.html': 'customers.html',
   '/add-customer.html': 'add-customer.html',
   '/maintenance.html': 'maintenance.html',
+  '/messages.html': 'messages.html',
   '/whatsapp.html': 'whatsapp.html',
   '/profile.html': 'profile.html',
 };
@@ -426,6 +436,13 @@ function validateJobInput(body, { requireConsent = true } = {}) {
   const note = String(customMessage || '').trim().slice(0, 400);
   let phone = rawPhone.replace(/\D/g, '');
   if (phone.length === 10) phone = '91' + phone;
+  const tenureYears = Number(years);
+  const hasValidTenure =
+    service === ONE_TIME_SERVICE
+      ? tenureYears === 0
+      : SERVICES_WITH_REQUIRED_TENURE.includes(service)
+      ? [3, 5].includes(tenureYears)
+      : [0, 3, 5].includes(tenureYears);
 
   if (
     name.length < 2 ||
@@ -434,8 +451,8 @@ function validateJobInput(body, { requireConsent = true } = {}) {
     vehicle.length > 100 ||
     !/^[A-Z0-9 -]{4,15}$/.test(plate) ||
     !/^91\d{10}$/.test(phone) ||
-    !['PPF', 'Wrap', 'Coating'].includes(service) ||
-    ![3, 5].includes(Number(years)) ||
+    !Object.prototype.hasOwnProperty.call(SERVICE_LABELS, service) ||
+    !hasValidTenure ||
     !ISO_DATE_RE.test(date) ||
     !Number.isFinite(Date.parse(date)) ||
     (requireConsent && consent !== true)
@@ -450,7 +467,7 @@ function validateJobInput(body, { requireConsent = true } = {}) {
     plate,
     service,
     date,
-    years: Number(years),
+    years: tenureYears,
     consent: consent === true,
     note,
   };
@@ -478,6 +495,28 @@ function buildReminderText({ name, vehicle, plate, service, years, yearNum, due 
 function buildWelcomeText({ name, vehicle, plate, service, date, years, note }) {
   const serviceLabel = SERVICE_LABELS[service] || service;
   const startLabel = formatDisplayDate(date);
+  if (years === 0) {
+    const lines = [
+      `*KPCustom Detailing Studio — One-Time Service Summary*`,
+      ``,
+      `Hello ${name},`,
+      ``,
+      `Your one-time *${serviceLabel}* service is complete.`,
+      ``,
+      `• *Vehicle:* ${vehicle} (${plate})`,
+      `• *Completion Date:* ${startLabel}`,
+    ];
+    if (note) lines.push(`• *Studio Note:* ${note}`);
+    lines.push(
+      ``,
+      `Thank you for choosing *KPCustom Detailing Studio*!`,
+      ``,
+      `Warm regards,`,
+      `*Team KPCustom Detailing Studio*`
+    );
+    return lines.join('\n');
+  }
+
   const endDate = anniversary(date, years);
   const firstDue = anniversary(date, 1);
 
@@ -598,13 +637,17 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
 
     let maintenance = Array.isArray(existing.maintenance) ? existing.maintenance : [];
     if (scheduleChanged) {
-      const nextMaint = [];
-      for (let i = 1; i <= years; i++) {
-        const due = anniversary(date, i);
-        const prev = maintenance.find((m) => m.due === due) || maintenance[i - 1];
-        nextMaint.push(prev && prev.completed ? { ...prev, due } : { due, completed: false });
+      if (years === 0) {
+        maintenance = [];
+      } else {
+        const nextMaint = [];
+        for (let i = 1; i <= years; i++) {
+          const due = anniversary(date, i);
+          const prev = maintenance.find((m) => m.due === due) || maintenance[i - 1];
+          nextMaint.push(prev && prev.completed ? { ...prev, due } : { due, completed: false });
+        }
+        maintenance = nextMaint;
       }
-      maintenance = nextMaint;
     }
 
     const updateDoc = {
@@ -636,13 +679,21 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
     }
 
     if (detailsChanged || noteChanged) {
+      if (years === 0) {
+        await messages.deleteMany({
+          jobId: req.params.id,
+          status: { $ne: 'sent' },
+          text: /Annual Maintenance Reminder|maintenance for .* is due on/i,
+        });
+      }
+
       const existingMsgs = await messages
         .find({ jobId: req.params.id, status: { $in: ['pending', 'cancelled'] } })
         .sort({ createdAt: 1 })
         .toArray();
 
       const nonSentWelcomes = existingMsgs.filter((m) =>
-        /Service Completion & Care Summary/i.test(String(m.text || ''))
+        /Service Completion & Care Summary|One-Time Service Summary/i.test(String(m.text || ''))
       );
       if (nonSentWelcomes.length) {
         const welcomeText = buildWelcomeText({ name, vehicle, plate, service, date, years, note });
@@ -655,7 +706,10 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
         const nonSentReminders = existingMsgs.filter((m) =>
           /Annual Maintenance Reminder|maintenance for .* is due on/i.test(String(m.text || ''))
         );
-        if (nonSentReminders.length) {
+        if (
+          years > 0 &&
+          (nonSentReminders.length || Number(existing.years) === 0)
+        ) {
           for (const rem of nonSentReminders) {
             await messages.deleteMany({ id: rem.id });
           }
@@ -700,9 +754,17 @@ app.post('/api/jobs/:id/delete', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { jobs, messages } = await getCollections();
-    const deleted = await jobs.deleteMany({ id: req.params.id });
+    const job = await jobs.findOne({ id: req.params.id });
+    if (!job) return res.sendStatus(404);
+
+    await messages.updateMany(
+      { jobId: req.params.id, status: 'sent' },
+      { $set: { customerName: job.name } }
+    );
+    await messages.deleteMany({ jobId: req.params.id, status: { $ne: 'sent' } });
+
+    const deleted = await jobs.deleteOne({ id: req.params.id });
     if (!deleted.deletedCount) return res.sendStatus(404);
-    await messages.deleteMany({ jobId: req.params.id });
     wa.processQueue();
     res.json({ ok: true });
   } catch (err) {
@@ -779,6 +841,69 @@ app.post('/api/jobs/:id/complete', validateSafeId, async (req, res) => {
   } catch (err) {
     console.error('Complete maintenance error:', err.message);
     res.status(500).json({ error: 'Unable to save maintenance details.' });
+  }
+});
+
+app.post('/api/jobs/:id/work', validateSafeId, async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const workIdProvided = body.workId !== undefined;
+  const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+  const completedDate =
+    typeof body.completedDate === 'string' ? body.completedDate.trim() : '';
+  const workDone = typeof body.workDone === 'string' ? body.workDone.trim() : '';
+  const completedBy = typeof body.completedBy === 'string' ? body.completedBy.trim() : '';
+  const workIdIsValid =
+    !workIdProvided ||
+    (typeof body.workId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workId));
+
+  if (
+    !workIdIsValid ||
+    !ISO_DATE_RE.test(completedDate) ||
+    !workDone ||
+    workDone.length > 300 ||
+    !completedBy ||
+    completedBy.length > 60
+  ) {
+    return res.status(400).json({ error: 'Valid work details, date, and advisor are required.' });
+  }
+
+  try {
+    const { jobs } = await getCollections();
+    const now = new Date().toISOString();
+    const result = workId
+      ? await jobs.updateOne(
+          { id: req.params.id, 'workHistory.id': workId },
+          {
+            $set: {
+              'workHistory.$.workDone': workDone,
+              'workHistory.$.completedBy': completedBy,
+              'workHistory.$.completedDate': completedDate,
+              'workHistory.$.updatedAt': now,
+            },
+          }
+        )
+      : await jobs.updateOne(
+          { id: req.params.id },
+          {
+            $push: {
+              workHistory: {
+                id: crypto.randomUUID(),
+                workDone,
+                completedBy,
+                completedDate,
+                createdAt: now,
+              },
+            },
+          }
+        );
+
+    if (!result.matchedCount) return res.sendStatus(404);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Save additional vehicle work error:', err.message);
+    res.status(500).json({ error: 'Unable to save additional vehicle work.' });
   }
 });
 

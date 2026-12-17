@@ -144,14 +144,22 @@
               <div class="chip-row" id="customerServiceFilters" role="group" aria-label="Filter by service">
                 <button type="button" class="chip-btn active" data-cust-service="ALL">All Services</button>
                 <button type="button" class="chip-btn" data-cust-service="PPF">PPF</button>
-                <button type="button" class="chip-btn" data-cust-service="Wrap">Wrap</button>
-                <button type="button" class="chip-btn" data-cust-service="Coating">Coating</button>
+                <button type="button" class="chip-btn" data-cust-service="Coating">Graphene Coating</button>
+                <button type="button" class="chip-btn" data-cust-service="Wrap">Vinyl Wraps</button>
+                <button type="button" class="chip-btn" data-cust-service="Modification">Modification</button>
+                <button type="button" class="chip-btn" data-cust-service="Restoration">Restoration</button>
+                <button type="button" class="chip-btn" data-cust-service="BuffingPolishing">Buffing &amp; Polishing</button>
+                <button type="button" class="chip-btn" data-cust-service="DeepCleaning">Deep Cleaning</button>
+                <button type="button" class="chip-btn" data-cust-service="AccidentalWorks">Accidental Works</button>
+                <button type="button" class="chip-btn" data-cust-service="PremiumWash">Premium Wash</button>
+                <button type="button" class="chip-btn" data-cust-service="DentingPainting">Denting / Painting</button>
               </div>
 
               <div class="chip-row" id="customerTenureFilters" role="group" aria-label="Filter by tenure">
                 <button type="button" class="chip-btn active" data-cust-tenure="ALL">All Tenures</button>
                 <button type="button" class="chip-btn" data-cust-tenure="3">3 Years</button>
                 <button type="button" class="chip-btn" data-cust-tenure="5">5 Years</button>
+                <button type="button" class="chip-btn" data-cust-tenure="0">No Annual Maintenance</button>
               </div>
             </div>
           </div>
@@ -201,18 +209,28 @@
           <span>Service <span style="color:var(--rose);">*</span></span>
           <select name="service" required>
             <option value="PPF">PPF — Paint Protection Film</option>
-            <option value="Wrap">Wrap — Bespoke Vinyl Wrap</option>
-            <option value="Coating">Coating — 9H Ceramic Coating</option>
+            <option value="Coating">Graphene Coating</option>
+            <option value="Wrap">Vinyl Wraps</option>
+            <option value="Modification">Modification</option>
+            <option value="Restoration">Restoration</option>
+            <option value="BuffingPolishing">Buffing &amp; Polishing</option>
+            <option value="DeepCleaning">Deep Cleaning</option>
+            <option value="AccidentalWorks">Accidental Works</option>
+            <option value="PremiumWash">Premium Wash</option>
+            <option value="DentingPainting">Denting / Painting — One-time service</option>
           </select>
           <span class="field-error" data-error-for="service"></span>
         </label>
 
-        <label>
-          <span>Service tenure <span style="color:var(--rose);">*</span></span>
-          <select name="years" required>
+        <label id="editCustomerTenureField">
+          <span>Annual maintenance tenure <span id="editTenureRequiredMark" style="color:var(--rose);">*</span></span>
+          <select name="years">
+            <option value="" disabled>Choose tenure</option>
+            <option value="0">No annual maintenance</option>
             <option value="3">3 Years</option>
             <option value="5">5 Years</option>
           </select>
+          <span id="editTenureHelp" class="label-hint"></span>
           <span class="field-error" data-error-for="years"></span>
         </label>
 

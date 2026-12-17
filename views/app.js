@@ -1,12 +1,30 @@
 const $ = (id) => document.getElementById(id);
 const PAGE = document.body.dataset.page || 'overview';
 const PREF_KEY = 'xyz_studio_prefs';
+const ONE_TIME_SERVICE = 'DentingPainting';
+const SERVICE_OPTIONS = {
+  PPF: 'Paint Protection Film (PPF)',
+  Coating: 'Graphene Coating',
+  Wrap: 'Vinyl Wraps',
+  Modification: 'Modification',
+  Restoration: 'Restoration',
+  BuffingPolishing: 'Buffing & Polishing',
+  DeepCleaning: 'Deep Cleaning',
+  AccidentalWorks: 'Accidental Works',
+  PremiumWash: 'Premium Wash',
+  [ONE_TIME_SERVICE]: 'Denting / Painting',
+};
+const SERVICES_WITH_REQUIRED_TENURE = ['PPF', 'Coating'];
+const SERVICE_DISPLAY_NAMES = {
+  ...SERVICE_OPTIONS,
+};
 
 let state = null;
 let lastStateHash = '';
 let serviceFilter = 'ALL';
 let maintenanceStatusFilter = 'ALL';
 let msgFilter = 'ALL';
+let messageDateFilter = 'ALL';
 let customerServiceFilter = 'ALL';
 let customerTenureFilter = 'ALL';
 let customerPage = 1;
@@ -29,11 +47,10 @@ function getPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
     return {
       advisorName: String(raw.advisorName || 'Studio Admin').trim() || 'Studio Admin',
-      defaultService: ['PPF', 'Wrap', 'Coating'].includes(raw.defaultService) ? raw.defaultService : 'PPF',
-      defaultYears: ['3', '5'].includes(String(raw.defaultYears)) ? String(raw.defaultYears) : '3',
+      defaultYears: ['0', '3', '5'].includes(String(raw.defaultYears)) ? String(raw.defaultYears) : '0',
     };
   } catch {
-    return { advisorName: 'Studio Admin', defaultService: 'PPF', defaultYears: '3' };
+    return { advisorName: 'Studio Admin', defaultYears: '3' };
   }
 }
 
@@ -180,6 +197,40 @@ function todayIST() {
   }).format(new Date());
 }
 
+function dateIST(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function formatMessageTimestamp(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Sent time unavailable';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function yesterdayIST() {
+  return addDaysToISTDate(-1);
+}
+
+function addDaysToISTDate(days) {
+  const date = new Date(`${todayIST()}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 function getQueueMessages() {
   const today = todayIST();
   return (state?.messages || []).filter(
@@ -187,8 +238,93 @@ function getQueueMessages() {
   );
 }
 
+function shiftISODate(value, days) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return '';
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return '';
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function formatNotificationDate(value) {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return value;
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+function getHeaderNotifications() {
+  const today = todayIST();
+  const messages = state?.messages || [];
+  const notifications = [];
+
+  (state?.jobs || []).forEach((job) => {
+    (job.maintenance || []).forEach((visit) => {
+      if (visit.completed || !visit.due) return;
+
+      if (visit.due === today) {
+        notifications.push({
+          priority: 0,
+          title: 'Maintenance due today',
+          detail: `${job.name} · ${job.vehicle}`,
+          time: formatNotificationDate(visit.due),
+        });
+      }
+
+      const reminderDate = shiftISODate(visit.due, -7);
+      if (!reminderDate || visit.due < today) return;
+      const sentReminder = messages.find(
+        (message) =>
+          message.jobId === job.id &&
+          message.status === 'sent' &&
+          message.due === reminderDate &&
+          /Annual Maintenance Reminder/i.test(String(message.text || '')) &&
+          message.sentAt &&
+          dateIST(message.sentAt) <= today
+      );
+      if (!sentReminder) return;
+
+      notifications.push({
+        priority: 1,
+        title: '7-day reminder sent',
+        detail: `${job.name} · ${job.vehicle} — Visit due ${formatNotificationDate(visit.due)}`,
+        time: formatMessageTimestamp(sentReminder.sentAt),
+      });
+    });
+  });
+
+  return notifications.sort((a, b) => a.priority - b.priority);
+}
+
 function updateSharedHeader() {
   if (!state) return;
+
+  const topbarRight = document.querySelector('.topbar-right');
+  if (topbarRight && !$('headerNotifications')) {
+    topbarRight.insertAdjacentHTML(
+      'beforeend',
+      `<div id="headerNotifications" class="header-notifications">
+        <button id="notificationToggle" type="button" class="notification-toggle" aria-label="Open notifications" aria-expanded="false" aria-controls="notificationPanel">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
+            <path d="M10 21h4"/>
+          </svg>
+          <span id="notificationCount" class="notification-count" hidden></span>
+        </button>
+        <div id="notificationPanel" class="notification-panel" hidden>
+          <div class="notification-panel-head">
+            <strong>Notifications</strong>
+            <span id="notificationSummary"></span>
+          </div>
+          <div id="notificationList" class="notification-list" aria-live="polite"></div>
+        </div>
+      </div>`
+    );
+  }
 
   const meta = getStatusMeta(state.status);
   if ($('headerWaPill')) {
@@ -197,7 +333,69 @@ function updateSharedHeader() {
   if ($('headerWaText')) {
     $('headerWaText').textContent = `WhatsApp: ${state.status}`;
   }
+
+  const notifications = getHeaderNotifications();
+  const count = $('notificationCount');
+  const toggle = $('notificationToggle');
+  const summary = $('notificationSummary');
+  const list = $('notificationList');
+  if (count && toggle && summary && list) {
+    count.hidden = !notifications.length;
+    count.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
+    toggle.setAttribute(
+      'aria-label',
+      notifications.length
+        ? `Open notifications, ${notifications.length} active`
+        : 'Open notifications'
+    );
+    summary.textContent = notifications.length
+      ? `${notifications.length} active`
+      : 'All caught up';
+    list.innerHTML = notifications.length
+      ? notifications
+          .slice(0, 12)
+          .map(
+            (notification) => `
+              <a class="header-notification-item" href="/maintenance.html">
+                <span class="notification-item-dot" aria-hidden="true"></span>
+                <span class="notification-item-copy">
+                  <strong>${esc(notification.title)}</strong>
+                  <span>${esc(notification.detail)}</span>
+                  <small>${esc(notification.time)}</small>
+                </span>
+              </a>
+            `
+          )
+          .join('')
+      : `<p class="notification-empty">No upcoming reminders or visits due today.</p>`;
+  }
 }
+
+document.addEventListener('click', (event) => {
+  const panel = $('notificationPanel');
+  const toggle = event.target.closest('#notificationToggle');
+  if (!panel) return;
+
+  if (toggle) {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    return;
+  }
+
+  if (!panel.contains(event.target)) {
+    panel.hidden = true;
+    $('notificationToggle')?.setAttribute('aria-expanded', 'false');
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const panel = $('notificationPanel');
+  if (!panel || panel.hidden) return;
+  panel.hidden = true;
+  $('notificationToggle')?.setAttribute('aria-expanded', 'false');
+  $('notificationToggle')?.focus();
+});
 
 /* =========================================================
    PAGE RENDERERS
@@ -242,6 +440,10 @@ function renderOverview() {
   const ppfCount = jobs.filter((j) => j.service === 'PPF').length;
   const wrapCount = jobs.filter((j) => j.service === 'Wrap').length;
   const coatCount = jobs.filter((j) => j.service === 'Coating').length;
+  const oneTimeCount = jobs.filter((j) => Number(j.years) === 0).length;
+  const otherTenuredCount = jobs.filter(
+    (j) => !['PPF', 'Wrap', 'Coating'].includes(j.service) && Number(j.years) > 0
+  ).length;
 
   if ($('weekRangeLabel')) {
     $('weekRangeLabel').textContent = `Inspections due between ${week.start} and ${week.end} (${weekTotal} total · ${weekPending} pending).`;
@@ -257,7 +459,7 @@ function renderOverview() {
           </span>
         </div>
         <div class="stat-value">${jobs.length}</div>
-        <div class="stat-foot">${ppfCount} PPF · ${wrapCount} Wrap · ${coatCount} Coating</div>
+        <div class="stat-foot">${ppfCount} PPF · ${wrapCount} Vinyl Wraps · ${coatCount} Graphene Coating · ${otherTenuredCount} other tenured · ${oneTimeCount} no-tenure</div>
       </div>
 
       <div class="stat-card">
@@ -306,7 +508,7 @@ function renderOverview() {
                   <h3 class="record-title" style="font-size:19px;">${esc(j.name)} · ${esc(j.vehicle)}</h3>
                   <div class="record-meta">
                     <span class="plate-badge">${esc(j.plate)}</span>
-                    <span class="service-badge" data-service="${esc(j.service)}">${esc(j.service)}</span>
+                    <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
                     <span class="mono-meta">Due ${esc(m.due)} · Year ${yearNum}</span>
                   </div>
                 </div>
@@ -343,7 +545,7 @@ function renderOverview() {
                       <span>${done}/${total} visits done</span>
                     </div>
                   </div>
-                  <span class="service-badge" data-service="${esc(j.service)}">${esc(j.service)}</span>
+                  <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
                 </div>
               </article>
             `;
@@ -377,35 +579,59 @@ function renderOverview() {
 
 const SERVICE_FULL_NAMES = {
   PPF: 'Paint Protection Film (PPF)',
-  Wrap: 'Bespoke Vinyl Wrap',
-  Coating: '9H Ceramic Coating',
+  Wrap: 'Vinyl Wraps',
+  Coating: 'Graphene Coating',
+  Modification: 'Modification',
+  Restoration: 'Restoration',
+  BuffingPolishing: 'Buffing & Polishing',
+  DeepCleaning: 'Deep Cleaning',
+  AccidentalWorks: 'Accidental Works',
+  PremiumWash: 'Premium Wash',
+  [ONE_TIME_SERVICE]: 'Denting / Painting (one-time service)',
 };
 
 const DEFAULT_MAINT_WORK = {
   PPF: 'PPF edge & seam inspection, pH-neutral wash & hydrophobic top-coat',
   Wrap: 'Vinyl wrap edge inspection, gentle decontamination & UV sealant',
-  Coating: '9H ceramic gloss check, decontamination wash & SiO2 topper',
+  Coating: 'Graphene coating gloss check, decontamination wash & SiO2 topper',
 };
 
-function askCompleteDetails(job, due) {
+function askWorkDetails(job, { due = '', existingEntry = null, additional = false } = {}) {
   return new Promise((resolve) => {
     const modal = $('completeModal');
     const form = $('completeForm');
     const cancelBtn = $('completeCancel');
+    const defaultWork =
+      DEFAULT_MAINT_WORK[job?.service] || 'Annual studio inspection & care completed';
     if (!modal || !form) {
       resolve({
-        due,
-        workDone: DEFAULT_MAINT_WORK[job?.service] || 'Annual studio inspection & care completed',
-        completedBy: getPrefs().advisorName,
-        completedDate: todayIST(),
+        ...(due ? { due } : {}),
+        ...(additional && existingEntry?.id ? { workId: existingEntry.id } : {}),
+        workDone: existingEntry?.workDone || defaultWork,
+        completedBy: existingEntry?.completedBy || getPrefs().advisorName,
+        completedDate: existingEntry?.completedDate || todayIST(),
       });
       return;
     }
 
-    $('completeModalSubtitle').textContent = `${job.name} · ${job.vehicle} (${job.plate}) — Due ${due}`;
-    $('completeWorkDone').value = DEFAULT_MAINT_WORK[job?.service] || 'Annual studio inspection & care completed';
-    $('completeBy').value = getPrefs().advisorName;
-    $('completeDate').value = todayIST();
+    $('completeModalSubtitle').textContent = `${job.name} · ${job.vehicle} (${job.plate})${
+      due ? ` — Due ${due}` : ' — Additional vehicle work'
+    }`;
+    $('completeModalTitle').textContent = existingEntry
+      ? additional
+        ? 'Edit additional work'
+        : 'Edit maintenance details'
+      : additional
+      ? 'Add additional work'
+      : 'Record maintenance done';
+    $('completeForm').querySelector('[type="submit"]').textContent = existingEntry
+      ? 'Save changes'
+      : additional
+      ? 'Add work'
+      : 'Save as done';
+    $('completeWorkDone').value = existingEntry?.workDone || defaultWork;
+    $('completeBy').value = existingEntry?.completedBy || getPrefs().advisorName;
+    $('completeDate').value = existingEntry?.completedDate || todayIST();
     modal.hidden = false;
 
     const cleanup = (result) => {
@@ -423,7 +649,13 @@ function askCompleteDetails(job, due) {
       const completedBy = $('completeBy').value.trim();
       const completedDate = $('completeDate').value;
       if (!workDone || !completedBy || !completedDate) return;
-      cleanup({ due, workDone, completedBy, completedDate });
+      cleanup({
+        ...(due ? { due } : {}),
+        ...(additional && existingEntry?.id ? { workId: existingEntry.id } : {}),
+        workDone,
+        completedBy,
+        completedDate,
+      });
     };
     const onCancel = () => cleanup(null);
     const onBackdrop = (e) => {
@@ -444,8 +676,9 @@ function renderMaintenance() {
   const container = $('jobs');
   if (!container) return;
 
+  const scheduledJobs = (state.jobs || []).filter((job) => Number(job.years) > 0);
   const q = ($('search')?.value || '').trim().toLowerCase();
-  const filtered = (state.jobs || []).filter((j) => {
+  const filtered = scheduledJobs.filter((j) => {
     const matchesQuery =
       !q || [j.name, j.vehicle, j.plate, j.phone].join(' ').toLowerCase().includes(q);
     const matchesService = serviceFilter === 'ALL' || j.service === serviceFilter;
@@ -460,8 +693,8 @@ function renderMaintenance() {
   if (!filtered.length) {
     container.innerHTML = `
       <div class="empty-state">
-        <strong>${(state.jobs || []).length ? 'No matching maintenance records found' : 'No vehicle records yet'}</strong>
-        <span>${(state.jobs || []).length ? 'Try adjusting your search query, service, or completion filter.' : 'Register a completed detailing job on the Add Customer page.'}</span>
+        <strong>${scheduledJobs.length ? 'No matching maintenance records found' : (state.jobs || []).length ? 'No scheduled maintenance records' : 'No vehicle records yet'}</strong>
+        <span>${scheduledJobs.length ? 'Try adjusting your search query, service, or completion filter.' : (state.jobs || []).length ? 'One-time services and vehicles without an annual tenure are available in Customers and do not receive maintenance reminders.' : 'Register a completed detailing job on the Add Customer page.'}</span>
       </div>
     `;
     return;
@@ -475,6 +708,39 @@ function renderMaintenance() {
       const doneCount = list.filter((m) => m.completed).length;
       const pct = list.length ? Math.round((doneCount / list.length) * 100) : 0;
       const serviceFull = SERVICE_FULL_NAMES[j.service] || j.service;
+      const workHistory = Array.isArray(j.workHistory) ? j.workHistory.slice().reverse() : [];
+      const additionalWork = `
+        <section class="vehicle-work-history" aria-label="Additional work history">
+          <div class="vehicle-work-heading">
+            <div>
+              <strong>Additional work</strong>
+              <span>Work logged outside scheduled maintenance</span>
+            </div>
+            <button type="button" class="secondary sm" data-action="add-work" data-id="${esc(j.id)}">Add work</button>
+          </div>
+          ${
+            workHistory.length
+              ? `<div class="vehicle-work-list">
+                  ${workHistory
+                    .map(
+                      (entry) => `
+                        <article class="vehicle-work-entry">
+                          <div>
+                            <strong>${esc(entry.workDone || 'Work performed')}</strong>
+                            <span>${esc(entry.completedDate || 'Date not recorded')}${
+                              entry.completedBy ? ` · By ${esc(entry.completedBy)}` : ''
+                            }</span>
+                          </div>
+                          <button type="button" class="secondary sm" data-action="edit-extra-work" data-id="${esc(j.id)}" data-work-id="${esc(entry.id)}">Edit</button>
+                        </article>
+                      `
+                    )
+                    .join('')}
+                 </div>`
+              : `<p class="vehicle-work-empty">No additional work recorded.</p>`
+          }
+        </section>
+      `;
 
       const visibleMilestones = list
         .map((m, idx) => ({ m, idx }))
@@ -495,10 +761,13 @@ function renderMaintenance() {
               </div>
               ${
                 m.completed
-                  ? `<span class="milestone-done-pill">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
-                      Done
-                     </span>`
+                  ? `<div class="milestone-actions">
+                      <span class="milestone-done-pill">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
+                        Done
+                      </span>
+                      <button type="button" class="secondary sm" data-action="edit-work" data-id="${esc(j.id)}" data-due="${esc(m.due)}">Edit work</button>
+                     </div>`
                   : `<button type="button" class="secondary sm" data-action="complete" data-id="${esc(j.id)}" data-due="${esc(m.due)}">Mark complete</button>`
               }
             </div>
@@ -530,7 +799,7 @@ function renderMaintenance() {
                 <span class="mono-meta">${esc(formatPhoneDisplay(j.phone))}</span>
               </div>
             </div>
-            <span class="service-badge" data-service="${esc(j.service)}">${esc(j.service)}</span>
+            <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
           </div>
 
           <div class="studio-work-box">
@@ -538,6 +807,8 @@ function renderMaintenance() {
             ${j.date ? ` · Completed on <span class="mono-meta">${esc(j.date)}</span>` : ''}
             ${j.customMessage ? `<div style="margin-top:4px;"><strong>Studio Note:</strong> ${esc(j.customMessage)}</div>` : ''}
           </div>
+
+          ${additionalWork}
 
           <div class="progress-track" aria-label="Care completion progress">
             <div class="progress-fill" style="width:${pct}%"></div>
@@ -571,27 +842,6 @@ function renderWhatsAppPage() {
       $('waBadge').className = `status-pill ${meta.pillClass}`;
       $('waBadge').textContent = meta.pillLabel;
     }
-    if ($('waQueueBanner')) {
-      const today = todayIST();
-      const waitingDue = (state.messages || []).filter(
-        (m) =>
-          m.status === 'pending' &&
-          String(m.due || '') <= today &&
-          (state.jobs || []).find((j) => j.id === m.jobId)?.consent
-      ).length;
-      const banner = $('waQueueBanner');
-      if (waitingDue > 0) {
-        banner.hidden = false;
-        banner.textContent =
-          state.status === 'Connected'
-            ? `${waitingDue} due message${waitingDue > 1 ? 's' : ''} in queue — dispatching automatically now.`
-            : `${waitingDue} due message${waitingDue > 1 ? 's' : ''} safely queued — will send automatically as soon as WhatsApp connects.`;
-      } else {
-        banner.hidden = true;
-        banner.textContent = '';
-      }
-    }
-
     const qrEl = $('qr');
     const qrStage = $('qrStage');
     const idleEl = $('waIdleState');
@@ -631,7 +881,7 @@ function renderWhatsAppPage() {
       if ($('waAccountPhone')) {
         $('waAccountPhone').textContent = state.account?.phone
           ? formatPhoneDisplay(state.account.phone)
-          : 'Active Studio Device';
+          : 'Number unavailable';
       }
     }
 
@@ -674,38 +924,35 @@ function renderWhatsAppPage() {
       $('disconnect').disabled = isDesktopRequired || state.status === 'Disconnected';
     }
   }
+}
 
-  const msgEl = $('messages');
-  if (!msgEl) return;
-
-  const filtered = getQueueMessages()
-    .slice()
-    .reverse()
-    .filter((m) => msgFilter === 'ALL' || m.status === msgFilter);
-
-  if (!filtered.length) {
-    msgEl.innerHTML = `
-      <div class="empty-state">
-        <strong>No notifications in this view</strong>
-        <span>Service confirmations and upcoming 7-day reminders will appear here.</span>
-      </div>
-    `;
-    return;
-  }
-
-  msgEl.innerHTML = filtered
+function renderMessageCards(messages) {
+  const jobsById = new Map((state.jobs || []).map((job) => [job.id, job]));
+  return messages
     .map((m) => {
       const canRetry = ['review', 'sending'].includes(m.status);
       const statusClass = ['sent', 'pending', 'sending', 'review', 'cancelled'].includes(m.status)
         ? m.status
         : 'cancelled';
+      const job = jobsById.get(m.jobId);
+      const phone = m.phone || job?.phone;
+      const timeLabel =
+        m.status === 'sent'
+          ? `Sent ${formatMessageTimestamp(m.sentAt)}`
+          : `Due ${m.due || '—'}`;
       return `
         <article class="message-card">
           <div class="message-head">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="status-pill ${statusClass}">${esc(m.status)}</span>
-              <span class="mono-meta">Due ${esc(m.due)}</span>
-              ${m.phone ? `<span class="mono-meta">· +${esc(m.phone)}</span>` : ''}
+            <div>
+              <div class="message-recipient-line">
+                <strong class="message-recipient">${esc(job?.name || m.customerName || 'Service notification')}</strong>
+                ${phone ? `<span class="mono-meta message-phone">${esc(formatPhoneDisplay(phone))}</span>` : ''}
+              </div>
+              <div class="message-meta">
+                <span class="status-pill ${statusClass}">${esc(m.status || 'unknown')}</span>
+                <span class="mono-meta">${esc(timeLabel)}</span>
+                ${job?.vehicle ? `<span class="mono-meta">${esc(job.vehicle)}</span>` : ''}
+              </div>
             </div>
             ${
               canRetry
@@ -713,12 +960,118 @@ function renderWhatsAppPage() {
                 : ''
             }
           </div>
-          <p class="message-text">${esc(m.text)}</p>
+          <details class="message-content">
+            <summary>
+              <span class="message-open-label">View full message</span>
+              <span class="message-close-label">Hide message</span>
+            </summary>
+            <p class="message-text">${esc(m.text || '')}</p>
+          </details>
           ${m.error ? `<div class="message-error">${esc(m.error)}</div>` : ''}
         </article>
       `;
     })
     .join('');
+}
+
+function renderMessagesPage() {
+  const allMessages = state.messages || [];
+  const pendingHorizon = addDaysToISTDate(7);
+  const visibleMessages = allMessages.filter((message) => {
+    if (message.status !== 'pending') return true;
+    const due = String(message.due || '');
+    return !/^\d{4}-\d{2}-\d{2}$/.test(due) || due <= pendingHorizon;
+  });
+  const sentCount = visibleMessages.filter((message) => message.status === 'sent').length;
+  const pendingCount = visibleMessages.filter((message) => message.status === 'pending').length;
+  const attentionCount = visibleMessages.filter((message) =>
+    ['sending', 'review'].includes(message.status)
+  ).length;
+
+  if ($('messageStats')) {
+    $('messageStats').innerHTML = `
+      <div class="stat-card">
+        <div class="stat-top"><span class="stat-label">Messages in view</span></div>
+        <div class="stat-value">${visibleMessages.length}</div>
+        <div class="stat-foot">Future pending beyond 7 days hidden</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-top"><span class="stat-label">Sent</span></div>
+        <div class="stat-value">${sentCount}</div>
+        <div class="stat-foot">Successfully delivered</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-top"><span class="stat-label">Pending</span></div>
+        <div class="stat-value">${pendingCount}</div>
+        <div class="stat-foot">Due now or within 7 days</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-top"><span class="stat-label">Needs attention</span></div>
+        <div class="stat-value">${attentionCount}</div>
+        <div class="stat-foot">Sending or review required</div>
+      </div>
+    `;
+  }
+
+  const query = ($('messageSearch')?.value || '').trim().toLowerCase();
+  const selectedSentDate =
+    messageDateFilter === 'TODAY'
+      ? todayIST()
+      : messageDateFilter === 'YESTERDAY'
+      ? yesterdayIST()
+      : messageDateFilter === 'CUSTOM'
+      ? $('messageSentDate')?.value || ''
+      : '';
+  const jobsById = new Map((state.jobs || []).map((job) => [job.id, job]));
+  const filtered = visibleMessages
+    .slice()
+    .reverse()
+    .filter((message) => {
+      if (msgFilter !== 'ALL' && message.status !== msgFilter) return false;
+      if (selectedSentDate && (!message.sentAt || dateIST(message.sentAt) !== selectedSentDate)) {
+        return false;
+      }
+      if (!query) return true;
+      const job = jobsById.get(message.jobId);
+      return [
+        message.text,
+        message.phone,
+        message.due,
+        message.status,
+        message.customerName,
+        job?.name,
+        job?.vehicle,
+        job?.plate,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(query);
+    });
+
+  const meta = $('messageCountMeta');
+  if (meta) {
+    meta.innerHTML = `<span>Showing <strong>${filtered.length}</strong> of <strong>${visibleMessages.length}</strong> messages</span>`;
+  }
+  const container = $('messages');
+  if (!container) return;
+  if (filtered.length) {
+    container.innerHTML = renderMessageCards(filtered);
+    return;
+  }
+
+  let emptyTitle = 'No messages yet';
+  let emptyCopy = 'Customer confirmations and scheduled reminders will appear here.';
+  if (allMessages.length && !visibleMessages.length) {
+    emptyTitle = 'No messages due in the next 7 days';
+    emptyCopy = 'Pending reminders scheduled further ahead remain queued and will appear here when they enter the 7-day window.';
+  } else if (visibleMessages.length && selectedSentDate) {
+    emptyTitle = 'No messages sent on this date';
+    emptyCopy = 'Choose another sent date or clear the date filter.';
+  } else if (visibleMessages.length) {
+    emptyTitle = 'No matching messages';
+    emptyCopy = 'Try another search or status filter.';
+  }
+  container.innerHTML = `<div class="empty-state"><strong>${emptyTitle}</strong><span>${emptyCopy}</span></div>`;
 }
 
 function renderProfilePage() {
@@ -765,9 +1118,8 @@ function renderCustomers() {
   if (!container) return;
 
   const SERVICE_NAMES = {
-    PPF: 'Paint Protection Film',
-    Wrap: 'Bespoke Vinyl Wrap',
-    Coating: '9H Ceramic Coating',
+    ...SERVICE_OPTIONS,
+    [ONE_TIME_SERVICE]: 'One-time Denting / Painting',
   };
 
   const allJobs = state.jobs || [];
@@ -775,6 +1127,7 @@ function renderCustomers() {
     const ppfCount = allJobs.filter((j) => j.service === 'PPF').length;
     const wrapCount = allJobs.filter((j) => j.service === 'Wrap').length;
     const coatCount = allJobs.filter((j) => j.service === 'Coating').length;
+    const oneTimeCount = allJobs.filter((j) => Number(j.years) === 0).length;
     const y3 = allJobs.filter((j) => Number(j.years) === 3).length;
     const y5 = allJobs.filter((j) => Number(j.years) === 5).length;
 
@@ -787,7 +1140,7 @@ function renderCustomers() {
           </span>
         </div>
         <div class="stat-value">${allJobs.length}</div>
-        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages</div>
+        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages · ${oneTimeCount} no annual tenure</div>
       </div>
 
       <div class="stat-card">
@@ -803,24 +1156,24 @@ function renderCustomers() {
 
       <div class="stat-card">
         <div class="stat-top">
-          <span class="stat-label">Wrap vehicles</span>
+          <span class="stat-label">Vinyl wrap vehicles</span>
           <span class="stat-icon sky" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
           </span>
         </div>
         <div class="stat-value">${wrapCount}</div>
-        <div class="stat-foot">Bespoke Vinyl Wrap</div>
+        <div class="stat-foot">Vinyl Wraps</div>
       </div>
 
       <div class="stat-card">
         <div class="stat-top">
-          <span class="stat-label">Coating vehicles</span>
+          <span class="stat-label">Graphene coating vehicles</span>
           <span class="stat-icon emerald" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
           </span>
         </div>
         <div class="stat-value">${coatCount}</div>
-        <div class="stat-foot">9H Ceramic Coating</div>
+        <div class="stat-foot">Graphene Coating</div>
       </div>
     `;
   }
@@ -828,7 +1181,11 @@ function renderCustomers() {
   const q = ($('customerSearch')?.value || '').trim().toLowerCase();
   const filtered = allJobs.filter((j) => {
     const matchesQuery =
-      !q || [j.name, j.phone, j.vehicle, j.plate, j.service].join(' ').toLowerCase().includes(q);
+      !q ||
+      [j.name, j.phone, j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
     const matchesService = customerServiceFilter === 'ALL' || j.service === customerServiceFilter;
     const matchesTenure = customerTenureFilter === 'ALL' || String(j.years) === customerTenureFilter;
     return matchesQuery && matchesService && matchesTenure;
@@ -873,7 +1230,8 @@ function renderCustomers() {
 
   const rows = pageItems
     .map((j) => {
-      const endObj = j.date ? calcAnniversary(j.date, Number(j.years || 3)) : null;
+      const endObj =
+        j.date && Number(j.years) > 0 ? calcAnniversary(j.date, Number(j.years)) : null;
       const endDate = endObj ? endObj.toISOString().slice(0, 10) : '';
       return `
         <tr>
@@ -890,13 +1248,13 @@ function renderCustomers() {
           <td data-label="Car Number"><span class="plate-badge">${esc(j.plate)}</span></td>
           <td data-label="Service">
             <div class="cell-stack">
-              <span class="service-badge" data-service="${esc(j.service)}">${esc(j.service)}</span>
+              <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
               <span class="cust-sub-cell">${esc(SERVICE_NAMES[j.service] || j.service)}</span>
             </div>
           </td>
           <td data-label="Tenure">
             <div class="cell-stack">
-              <span class="tenure-pill">${esc(j.years)} Years</span>
+              <span class="tenure-pill">${Number(j.years) === 0 ? 'No annual maintenance' : `${esc(j.years)} Years`}</span>
               ${j.date ? `<span class="cust-sub-cell mono-meta">${esc(j.date)}${endDate ? ` → ${esc(endDate)}` : ''}</span>` : ''}
             </div>
           </td>
@@ -965,6 +1323,7 @@ function renderCustomers() {
 
 function render(force = false) {
   if (!state) return;
+  updateSharedHeader();
   const nextHash = JSON.stringify({
     status: state.status,
     qr: state.qr,
@@ -976,10 +1335,10 @@ function render(force = false) {
   if (!force && nextHash === lastStateHash) return;
   lastStateHash = nextHash;
 
-  updateSharedHeader();
   if (PAGE === 'overview') renderOverview();
   if (PAGE === 'customers') renderCustomers();
   if (PAGE === 'maintenance') renderMaintenance();
+  if (PAGE === 'messages') renderMessagesPage();
   if (PAGE === 'whatsapp') renderWhatsAppPage();
   if (PAGE === 'profile') renderProfilePage();
 }
@@ -1005,16 +1364,45 @@ function updateAddCustomerPreview() {
   const vehicle = String(fd.get('vehicle') || '').trim() || 'Vehicle Model';
   const plate = String(fd.get('plate') || '').trim().toUpperCase() || 'MH01AB1234';
   const service = String(fd.get('service') || 'PPF');
-  const years = Number(fd.get('years') || 3);
+  const yearsValue = String(fd.get('years') || '');
+  const years = Number(yearsValue);
+  const isOneTime = yearsValue === '0';
+  const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
   const dateStr = String(fd.get('date') || '');
   const customMessage = String(fd.get('customMessage') || '').trim();
 
   $('prevVehicle').textContent = vehicle;
   $('prevOwner').textContent = `${name} · +91 ${phoneDisplay}`;
   $('prevPlate').textContent = plate;
-  $('prevPkg').textContent = `${service} · ${years}-Year Annual Free Maintenance`;
+  $('prevPkg').textContent = isOneTime
+    ? `${SERVICE_DISPLAY_NAMES[service] || service} · One-time service`
+    : yearsValue
+    ? `${SERVICE_DISPLAY_NAMES[service] || service} · ${years}-Year Annual Maintenance`
+    : `${SERVICE_DISPLAY_NAMES[service] || service} · Choose annual tenure`;
+  if ($('previewEyebrow')) {
+    $('previewEyebrow').textContent = isOneTime
+      ? 'One-Time Service Preview'
+      : yearsValue
+      ? 'Live Care Certificate Preview'
+      : 'Service Package Preview';
+  }
 
   const rows = [];
+  if (isOneTime) {
+    rows.push(`
+      <div class="preview-row">
+        <span>Service type</span>
+        <code>One-time · No annual reminders</code>
+      </div>
+    `);
+  } else if (requiresTenure && !yearsValue) {
+    rows.push(`
+      <div class="preview-row">
+        <span>Annual maintenance</span>
+        <code>Choose a tenure to continue</code>
+      </div>
+    `);
+  }
   if (customMessage) {
     rows.push(`
       <div class="preview-row">
@@ -1041,17 +1429,59 @@ function updateAddCustomerPreview() {
   $('prevTimeline').innerHTML = rows.join('');
 }
 
-function syncFormPills(serviceVal = 'PPF', yearsVal = '3') {
+function syncServiceControls(serviceVal = '', yearsVal = '') {
   if (!$('serviceSelect') || !$('yearsSelect')) return;
-  $('serviceSelect').value = serviceVal;
-  document.querySelectorAll('#servicePills .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.serviceChoice === serviceVal);
-  });
-
-  $('yearsSelect').value = String(yearsVal);
-  document.querySelectorAll('#yearsPills .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.yearsChoice === String(yearsVal));
-  });
+  const hasService = Object.prototype.hasOwnProperty.call(SERVICE_OPTIONS, serviceVal);
+  $('serviceSelect').value = hasService ? serviceVal : '';
+  const fixedOneTime = serviceVal === ONE_TIME_SERVICE;
+  const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(serviceVal);
+  const allowedYears = requiresTenure ? ['3', '5'] : ['0', '3', '5'];
+  const selectedYears = !hasService
+    ? ''
+    : fixedOneTime
+    ? '0'
+    : allowedYears.includes(String(yearsVal))
+    ? String(yearsVal)
+    : requiresTenure
+    ? '3'
+    : '0';
+  $('yearsSelect').value = selectedYears;
+  $('yearsSelect').required = requiresTenure;
+  if ($('tenureField')) $('tenureField').style.display = !hasService || fixedOneTime ? 'none' : '';
+  if ($('tenureRequiredMark')) $('tenureRequiredMark').hidden = !requiresTenure;
+  const noMaintenanceOption = $('yearsSelect').querySelector('option[value="0"]');
+  if (noMaintenanceOption) noMaintenanceOption.disabled = requiresTenure;
+  if ($('tenureHelp')) {
+    $('tenureHelp').textContent = !hasService
+      ? ''
+      : requiresTenure
+      ? 'Required for PPF and Graphene Coating. Choose 3 or 5 years.'
+      : fixedOneTime
+      ? 'Denting / Painting is a one-time service.'
+      : 'Optional. Choose 3 or 5 years to schedule reminders, or no annual maintenance for one-time work.';
+  }
+  const isOneTime = selectedYears === '0';
+  if ($('consentDescription')) {
+    $('consentDescription').textContent = !hasService
+      ? 'Customer consents to receive WhatsApp messages about the selected service.'
+      : isOneTime
+      ? 'Customer consents to receive one WhatsApp message about this service.'
+      : 'Customer consents to receive WhatsApp service completion and annual maintenance reminders.';
+  }
+  if ($('serviceEntryDescription')) {
+    $('serviceEntryDescription').textContent = !hasService
+      ? 'Select a service package to configure its maintenance tenure.'
+      : isOneTime
+      ? 'Saved securely to the studio database and queues one WhatsApp message. No maintenance reminders are created.'
+      : requiresTenure
+      ? 'Choose a tenure to create annual care visits and reminders.'
+      : 'Tenure is optional. Annual reminders are created only when 3 or 5 years is selected.';
+  }
+  if ($('saveJobBtn')) {
+    $('saveJobBtn').textContent = isOneTime
+      ? 'Save & queue one-time message'
+      : 'Save & queue notification';
+  }
   updateAddCustomerPreview();
 }
 
@@ -1145,6 +1575,9 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
   const service = String(fd.get('service') || '');
   const date = String(fd.get('date') || '').trim();
   const years = String(fd.get('years') || '');
+  const fixedOneTime = service === ONE_TIME_SERVICE;
+  const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
+  const hasOptionalTenure = years === '' || years === '0' || ['3', '5'].includes(years);
   const customMessage = String(fd.get('customMessage') || '').trim();
   const consent = fd.get('consent') === 'on';
 
@@ -1155,14 +1588,18 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
   if (!/^[A-Z0-9 -]{4,15}$/.test(plate)) {
     errors.plate = 'Enter a valid registration number (4–15 alphanumeric characters).';
   }
-  if (!['PPF', 'Wrap', 'Coating'].includes(service)) {
+  if (!Object.prototype.hasOwnProperty.call(SERVICE_OPTIONS, service)) {
     errors.service = 'Select a valid service package.';
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))) {
     errors.date = 'Select a valid completion date.';
   }
-  if (!['3', '5'].includes(years)) {
-    errors.years = 'Select a valid maintenance package duration.';
+  if (
+    (fixedOneTime && years !== '0') ||
+    (requiresTenure && !['3', '5'].includes(years)) ||
+    (!fixedOneTime && !requiresTenure && !hasOptionalTenure)
+  ) {
+    errors.years = 'Select a valid maintenance tenure.';
   }
   if (customMessage.length > 400) {
     errors.customMessage = 'Optional message cannot exceed 400 characters.';
@@ -1190,7 +1627,7 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
     plate,
     service,
     date,
-    years: Number(years),
+    years: years === '' ? 0 : Number(years),
     customMessage,
     consent,
   };
@@ -1200,7 +1637,7 @@ if ($('job')) {
   const form = $('job');
   const prefs = getPrefs();
   setDate();
-  syncFormPills(prefs.defaultService, prefs.defaultYears);
+  syncServiceControls('', prefs.defaultYears);
 
   if ($('phoneInput')) {
     $('phoneInput').addEventListener('input', (e) => {
@@ -1208,18 +1645,15 @@ if ($('job')) {
     });
   }
 
-  $('servicePills').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-service-choice]');
-    if (!btn) return;
+  $('serviceSelect').addEventListener('change', () => {
     setFieldError(form, 'service', '');
-    syncFormPills(btn.dataset.serviceChoice, $('yearsSelect').value);
+    setFieldError(form, 'years', '');
+    syncServiceControls($('serviceSelect').value, '');
   });
 
-  $('yearsPills').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-years-choice]');
-    if (!btn) return;
+  $('yearsSelect').addEventListener('change', () => {
     setFieldError(form, 'years', '');
-    syncFormPills($('serviceSelect').value, btn.dataset.yearsChoice);
+    syncServiceControls($('serviceSelect').value, $('yearsSelect').value);
   });
 
   form.addEventListener('input', (e) => {
@@ -1249,10 +1683,11 @@ if ($('job')) {
         ['name', 'phone', 'vehicle', 'plate', 'service', 'date', 'years', 'customMessage', 'consent'].forEach((f) =>
           setFieldError(form, f, '')
         );
-        const latestPrefs = getPrefs();
         setDate();
-        syncFormPills(latestPrefs.defaultService, latestPrefs.defaultYears);
-      }, 'Service entry saved & WhatsApp notifications queued.');
+        syncServiceControls('', getPrefs().defaultYears);
+      }, payload.years === 0
+        ? 'One-time service saved & single WhatsApp message queued.'
+        : 'Service entry saved & WhatsApp notifications queued.');
     } finally {
       saveBtn.disabled = false;
     }
@@ -1336,7 +1771,8 @@ function openEditCustomerModal(job) {
   form.elements.vehicle.value = job.vehicle || '';
   form.elements.plate.value = job.plate || '';
   form.elements.service.value = job.service || 'PPF';
-  form.elements.years.value = String(job.years || 3);
+  form.elements.years.value = String(job.years ?? '');
+  syncEditCustomerService(form);
   form.elements.date.value = job.date || '';
   form.elements.customMessage.value = job.customMessage || '';
   ['name', 'phone', 'vehicle', 'plate', 'service', 'date', 'years', 'customMessage'].forEach((f) =>
@@ -1382,6 +1818,33 @@ function openEditCustomerModal(job) {
   };
 }
 
+function syncEditCustomerService(form, serviceChanged = false) {
+  const service = form.elements.service.value;
+  const fixedOneTime = service === ONE_TIME_SERVICE;
+  const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
+  const tenureField = $('editCustomerTenureField');
+  if (tenureField) tenureField.style.display = fixedOneTime ? 'none' : '';
+  form.elements.years.required = requiresTenure;
+  if ($('editTenureRequiredMark')) $('editTenureRequiredMark').hidden = !requiresTenure;
+
+  const noMaintenanceOption = form.elements.years.querySelector('option[value="0"]');
+  if (noMaintenanceOption) noMaintenanceOption.disabled = requiresTenure;
+  if (fixedOneTime) {
+    form.elements.years.value = '0';
+  } else if (requiresTenure) {
+    if (serviceChanged || !['3', '5'].includes(form.elements.years.value)) {
+      form.elements.years.value = '3';
+    }
+  } else if (serviceChanged || !['0', '3', '5'].includes(form.elements.years.value)) {
+    form.elements.years.value = '0';
+  }
+  if ($('editTenureHelp')) {
+    $('editTenureHelp').textContent = requiresTenure
+      ? 'Required for PPF and Graphene Coating.'
+      : 'Optional. Choose 3 or 5 years to schedule reminders, or no annual maintenance for one-time work.';
+  }
+}
+
 if ($('editPhoneInput')) {
   $('editPhoneInput').addEventListener('input', (e) => {
     e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10);
@@ -1394,6 +1857,10 @@ if ($('editCustomerForm')) {
   });
   $('editCustomerForm').addEventListener('change', (e) => {
     if (e.target?.name) setFieldError($('editCustomerForm'), e.target.name, '');
+    if (e.target?.name === 'service') {
+      setFieldError($('editCustomerForm'), 'years', '');
+      syncEditCustomerService($('editCustomerForm'), true);
+    }
   });
 }
 
@@ -1412,7 +1879,7 @@ if ($('customersDirectory')) {
     if (btn.dataset.action === 'delete-customer') {
       askConfirm({
         title: 'Delete customer?',
-        message: `Delete ${job.name || 'this customer'} and all of their scheduled WhatsApp messages? This cannot be undone.`,
+        message: `Delete ${job.name || 'this customer'} and remove all unsent WhatsApp messages? Successfully sent messages will remain in history. This cannot be undone.`,
         confirmLabel: 'Delete customer',
         danger: true,
       }).then((confirmed) => {
@@ -1457,14 +1924,34 @@ if ($('maintenanceStatusFilters')) {
   });
 }
 
-async function handleCompleteAction(id, due) {
+async function handleCompleteAction(id, due, editExisting = false) {
   const job = (state?.jobs || []).find((x) => x.id === id);
   if (!job) return;
-  const details = await askCompleteDetails(job, due);
+  const existingEntry = editExisting
+    ? (job.maintenance || []).find((entry) => entry.due === due && entry.completed)
+    : null;
+  if (editExisting && !existingEntry) return;
+  const details = await askWorkDetails(job, { due, existingEntry });
   if (!details) return;
   await action(
     () => api(`jobs/${id}/complete`, details),
-    `Saved maintenance details for ${due}.`
+    editExisting ? `Updated maintenance details for ${due}.` : `Saved maintenance details for ${due}.`
+  );
+}
+
+async function handleAdditionalWorkAction(id, workId = '') {
+  const job = (state?.jobs || []).find((x) => x.id === id);
+  if (!job) return;
+  const existingEntry = workId
+    ? (job.workHistory || []).find((entry) => entry.id === workId)
+    : null;
+  if (workId && !existingEntry) return;
+
+  const details = await askWorkDetails(job, { existingEntry, additional: true });
+  if (!details) return;
+  await action(
+    () => api(`jobs/${id}/work`, details),
+    existingEntry ? 'Updated additional vehicle work.' : 'Added additional vehicle work.'
   );
 }
 
@@ -1484,6 +1971,12 @@ if ($('jobs')) {
     const { action: act, id, due } = btn.dataset;
     if (act === 'complete') {
       await handleCompleteAction(id, due);
+    } else if (act === 'edit-work') {
+      await handleCompleteAction(id, due, true);
+    } else if (act === 'add-work') {
+      await handleAdditionalWorkAction(id);
+    } else if (act === 'edit-extra-work') {
+      await handleAdditionalWorkAction(id, btn.dataset.workId);
     } else if (act === 'optout') {
       const ok = await askConfirm({
         title: 'Stop customer notifications?',
@@ -1548,7 +2041,39 @@ if ($('msgFilters')) {
     document.querySelectorAll('#msgFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) renderWhatsAppPage();
+    if (state) {
+      if (PAGE === 'messages') renderMessagesPage();
+      else renderWhatsAppPage();
+    }
+  });
+}
+
+if ($('messageDateFilters')) {
+  $('messageDateFilters').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-message-date]');
+    if (!btn) return;
+    messageDateFilter = btn.dataset.messageDate;
+    if ($('messageSentDate')) $('messageSentDate').value = '';
+    document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
+      chip.classList.toggle('active', chip === btn);
+    });
+    if (state) renderMessagesPage();
+  });
+}
+
+if ($('messageSentDate')) {
+  $('messageSentDate').addEventListener('change', (e) => {
+    messageDateFilter = e.target.value ? 'CUSTOM' : 'ALL';
+    document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
+      chip.classList.toggle('active', messageDateFilter === 'ALL' && chip.dataset.messageDate === 'ALL');
+    });
+    if (state) renderMessagesPage();
+  });
+}
+
+if ($('messageSearch')) {
+  $('messageSearch').addEventListener('input', () => {
+    if (state) renderMessagesPage();
   });
 }
 
@@ -1572,14 +2097,12 @@ if ($('messages')) {
 if ($('profileForm')) {
   const prefs = getPrefs();
   $('prefAdvisorName').value = prefs.advisorName;
-  $('prefDefaultService').value = prefs.defaultService;
   $('prefDefaultYears').value = prefs.defaultYears;
 
   $('profileForm').addEventListener('submit', (e) => {
     e.preventDefault();
     savePrefs({
       advisorName: $('prefAdvisorName').value.trim() || 'Studio Admin',
-      defaultService: $('prefDefaultService').value,
       defaultYears: $('prefDefaultYears').value,
     });
     setNotice('Studio advisor preferences saved.', 'success');
@@ -1602,6 +2125,27 @@ if ($('exportBackup')) {
     a.click();
     URL.revokeObjectURL(url);
     setNotice('Exported studio JSON backup.', 'success');
+  });
+}
+
+function mountMessagesSidebarLink() {
+  document.querySelectorAll('.side-nav').forEach((nav) => {
+    if (nav.querySelector('[data-nav="messages"]')) return;
+    const whatsappLink = nav.querySelector('[data-nav="whatsapp"]');
+    if (!whatsappLink) return;
+
+    const link = document.createElement('a');
+    link.href = '/messages.html';
+    link.className = `side-link ${PAGE === 'messages' ? 'active' : ''}`.trim();
+    link.dataset.nav = 'messages';
+    if (PAGE === 'messages') link.setAttribute('aria-current', 'page');
+    link.innerHTML = `
+      <span class="side-link-inner">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 10h8M8 14h5"/></svg>
+        Messages
+      </span>
+    `;
+    whatsappLink.before(link);
   });
 }
 
@@ -1629,6 +2173,10 @@ function mountMobileTabBar() {
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
       <span>Care</span>
     </a>
+    <a href="/messages.html" class="mobile-tab ${PAGE === 'messages' ? 'active' : ''}">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 10h8M8 14h5"/></svg>
+      <span>Messages</span>
+    </a>
     <a href="/whatsapp.html" class="mobile-tab ${PAGE === 'whatsapp' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
       <span>WhatsApp</span>
@@ -1638,6 +2186,7 @@ function mountMobileTabBar() {
 }
 
 applyAdvisorUI();
+mountMessagesSidebarLink();
 mountMobileTabBar();
 refresh(true);
 setInterval(() => {

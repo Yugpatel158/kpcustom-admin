@@ -9,6 +9,24 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getWhatsAppPhone(info) {
+  const wid = info?.wid || info?.me;
+  const server = String(wid?.server || '').toLowerCase();
+  const serialized =
+    typeof wid === 'string' ? wid : String(wid?._serialized || wid?.$1 || '');
+
+  if (server && !['c.us', 's.whatsapp.net'].includes(server)) return '';
+
+  let user = typeof wid?.user === 'string' ? wid.user : '';
+  if (!user && serialized) {
+    const match = serialized.match(/^([^@]+)@(c\.us|s\.whatsapp\.net)$/i);
+    if (match) user = match[1];
+  }
+
+  const phone = user.split(':')[0].replace(/\D/g, '');
+  return /^[1-9]\d{6,14}$/.test(phone) ? phone : '';
+}
+
 function createWhatsAppManager({ getCollections, day }) {
   let client = null;
   let status = 'Disconnected';
@@ -166,7 +184,7 @@ function createWhatsAppManager({ getCollections, day }) {
         lastError = null;
         account = {
           name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
-          phone: String(c.info?.wid?.user || '').trim(),
+          phone: getWhatsAppPhone(c.info),
         };
         processQueue();
       }
