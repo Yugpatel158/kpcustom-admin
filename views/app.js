@@ -174,16 +174,22 @@ function getStatusMeta(statusText) {
   if (s === 'Connected') {
     return { tone: 'connected', pillClass: 'sent', pillLabel: 'Live', shortLabel: 'Live' };
   }
-  if (s === 'Starting' || s === 'Scan QR' || s === 'Syncing session') {
+  if (s === 'Starting' || s === 'Scan QR' || s === 'Enter Pairing Code' || s === 'Syncing session') {
     const pillLabel =
-      s === 'Scan QR' ? 'Awaiting Scan' : s === 'Syncing session' ? 'Syncing' : 'Initializing';
-    return { tone: 'pending', pillClass: 'pending', pillLabel, shortLabel: s };
+      s === 'Scan QR'
+        ? 'Awaiting Scan'
+        : s === 'Enter Pairing Code'
+        ? 'Enter Code'
+        : s === 'Syncing session'
+        ? 'Syncing'
+        : 'Initializing';
+    return { tone: 'pending', pillClass: 'pending', pillLabel, shortLabel: pillLabel };
   }
   if (s.includes('failed')) {
     return { tone: 'error', pillClass: 'review', pillLabel: 'Attention', shortLabel: 'Attention' };
   }
-  if (s.includes('Desktop worker')) {
-    return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Desktop Mode', shortLabel: 'Cloud Queue' };
+  if (s === 'Worker offline' || s.includes('Desktop worker')) {
+    return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Worker Offline', shortLabel: 'Worker Offline' };
   }
   return { tone: 'idle', pillClass: 'cancelled', pillLabel: 'Offline', shortLabel: s };
 }
@@ -835,6 +841,8 @@ function renderMaintenance() {
     .join('');
 }
 
+let waPairingMethod = 'code';
+
 function renderWhatsAppPage() {
   if ($('status')) {
     const meta = getStatusMeta(state.status);
@@ -846,17 +854,35 @@ function renderWhatsAppPage() {
     }
     const qrEl = $('qr');
     const qrStage = $('qrStage');
+    const codeStage = $('waCodeStage');
     const idleEl = $('waIdleState');
     const loadingEl = $('waLoadingState');
     const connectedEl = $('waConnectedState');
-    const isDesktopRequired = String(state.status || '').includes('Desktop worker');
+    const methodBox = $('waMethodBox');
+    const phonePairWrap = $('waPhonePairWrap');
+    const isWorkerOffline =
+      state.workerOnline === false ||
+      state.status === 'Worker offline' ||
+      String(state.status || '').includes('Desktop worker');
     const isConnected = state.status === 'Connected';
     const isQr = state.status === 'Scan QR' && Boolean(state.qr);
-    const isLoading = state.status === 'Starting' || state.status === 'Syncing session' || (state.status === 'Scan QR' && !state.qr);
+    const isCode = state.status === 'Enter Pairing Code' && Boolean(state.pairingCode);
+    const isLoading =
+      state.status === 'Starting' ||
+      state.status === 'Syncing session' ||
+      (state.status === 'Scan QR' && !state.qr) ||
+      (state.status === 'Enter Pairing Code' && !state.pairingCode);
 
-    if (idleEl) idleEl.hidden = isConnected || isQr || isLoading;
+    if (idleEl) idleEl.hidden = isConnected || isQr || isCode || isLoading;
     if (loadingEl) loadingEl.hidden = !isLoading;
+    if (codeStage) codeStage.hidden = !isCode;
     if (connectedEl) connectedEl.hidden = !isConnected;
+    if (methodBox) methodBox.hidden = isWorkerOffline;
+    if (phonePairWrap) phonePairWrap.hidden = waPairingMethod !== 'code';
+
+    if (isCode && $('waPairingCode')) {
+      $('waPairingCode').textContent = state.pairingCode;
+    }
     if (qrStage && qrEl) {
       if (isQr) {
         qrEl.src = state.qr;
@@ -870,11 +896,11 @@ function renderWhatsAppPage() {
 
     if (isLoading && $('waLoadingTitle') && $('waLoadingCopy')) {
       if (state.status === 'Syncing session') {
-        $('waLoadingTitle').textContent = 'QR verified — syncing device';
+        $('waLoadingTitle').textContent = 'Pairing verified — syncing device';
         $('waLoadingCopy').textContent = 'Loading studio WhatsApp chats and activating the concierge queue.';
       } else {
         $('waLoadingTitle').textContent = 'Initializing WhatsApp engine';
-        $('waLoadingCopy').textContent = 'Preparing encrypted session handshake. Your QR code will appear shortly.';
+        $('waLoadingCopy').textContent = 'Preparing encrypted session handshake. Your pairing code or QR will appear shortly.';
       }
     }
 
@@ -888,17 +914,17 @@ function renderWhatsAppPage() {
     }
 
     if ($('waIdleTitle') && $('waIdleCopy')) {
-      if (isDesktopRequired) {
-        $('waIdleTitle').textContent = 'Desktop worker required for QR pairing';
+      if (isWorkerOffline) {
+        $('waIdleTitle').textContent = 'Studio WhatsApp worker is offline';
         $('waIdleCopy').textContent =
-          'Cloud deployment safely saves all queued messages in MongoDB Atlas. Run "npm start" on the studio PC to link WhatsApp and dispatch.';
+          'Cloud deployment stores all queued messages in MongoDB Atlas. Start "npm start" or "npm run worker" on your studio PC (or Node host), then link via Phone Code or QR right here.';
       } else if (meta.tone === 'error') {
         $('waIdleTitle').textContent = 'WhatsApp pairing needs attention';
-        $('waIdleCopy').textContent = 'The previous WhatsApp Web session could not be restored. Click below to generate a fresh QR code.';
+        $('waIdleCopy').textContent = 'The previous WhatsApp Web session could not be restored. Link again using Phone Code or QR.';
       } else {
         $('waIdleTitle').textContent = 'Link your studio business phone';
         $('waIdleCopy').textContent =
-          'Pair an authorized WhatsApp account to dispatch completion summaries and annual care reminders automatically.';
+          'Choose Phone Code to pair directly from this mobile phone, or QR Code to scan with another device.';
       }
     }
 
@@ -913,17 +939,21 @@ function renderWhatsAppPage() {
     }
 
     if ($('connect')) {
-      $('connect').disabled = isConnected || isLoading || isDesktopRequired;
+      $('connect').disabled = isConnected || isLoading || isWorkerOffline;
       $('connect').textContent = isConnected
         ? 'Device linked'
+        : isCode
+        ? 'Awaiting pairing code...'
         : isQr
         ? 'Awaiting QR scan...'
         : isLoading
         ? 'Connecting...'
-        : 'Link WhatsApp device';
+        : waPairingMethod === 'code'
+        ? 'Get 8-digit pairing code'
+        : 'Link WhatsApp via QR';
     }
     if ($('disconnect')) {
-      $('disconnect').disabled = isDesktopRequired || state.status === 'Disconnected';
+      $('disconnect').disabled = isWorkerOffline || state.status === 'Disconnected';
     }
   }
 }
@@ -1329,6 +1359,8 @@ function render(force = false) {
   const nextHash = JSON.stringify({
     status: state.status,
     qr: state.qr,
+    pairingCode: state.pairingCode,
+    workerOnline: state.workerOnline,
     account: state.account,
     lastError: state.lastError,
     jobs: state.jobs,
@@ -2009,11 +2041,53 @@ if ($('jobs')) {
 }
 
 // WhatsApp page handlers
+if ($('waPairPhone')) {
+  $('waPairPhone').addEventListener('input', (e) => {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10);
+  });
+}
+
+if ($('waMethodTabs')) {
+  $('waMethodTabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-wa-method]');
+    if (!btn) return;
+    waPairingMethod = btn.dataset.waMethod === 'qr' ? 'qr' : 'code';
+    document.querySelectorAll('#waMethodTabs .wa-method-tab').forEach((t) => {
+      t.classList.toggle('active', t === btn);
+    });
+    if (state) renderWhatsAppPage();
+  });
+}
+
+if ($('copyPairingCode')) {
+  $('copyPairingCode').addEventListener('click', async () => {
+    const clean = ($('waPairingCode')?.textContent || '').replace(/[^A-Z0-9]/gi, '');
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setNotice(`Copied pairing code ${clean}. Paste it in WhatsApp → Linked Devices.`, 'success');
+    } catch {
+      setNotice(`Pairing code: ${clean}`, 'info');
+    }
+  });
+}
+
 if ($('connect')) {
   $('connect').addEventListener('click', async () => {
+    const body = {};
+    if (waPairingMethod === 'code') {
+      const digits = ($('waPairPhone')?.value || '').replace(/\D/g, '');
+      if (!/^\d{10}$/.test(digits)) {
+        setNotice('Enter a valid 10-digit WhatsApp mobile number first, or switch to QR Code.', 'error');
+        $('waPairPhone')?.focus();
+        return;
+      }
+      body.phoneNumber = digits;
+    }
+
     $('connect').disabled = true;
     try {
-      await action(() => api('connect', {}), 'Initializing WhatsApp studio session...');
+      await action(() => api('connect', body), 'Initializing WhatsApp studio session...');
     } finally {
       if (state) renderWhatsAppPage();
     }
@@ -2194,6 +2268,6 @@ refresh(true);
 setInterval(() => {
   const fastWa =
     PAGE === 'whatsapp' &&
-    ['Starting', 'Scan QR', 'Syncing session'].includes(state?.status);
+    ['Starting', 'Scan QR', 'Enter Pairing Code', 'Syncing session'].includes(state?.status);
   if (fastWa || !document.hidden) refresh(false);
 }, 2500);

@@ -161,9 +161,43 @@ if (hasMongoUri()) {
 
 app.use(session(sessionConfig));
 
+const WA_BRIDGE_STALE_MS = 20000;
+
+function normalizePairingPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 10) digits = '91' + digits;
+  return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
+}
+
+async function getRemoteWaState() {
+  if (!hasMongoUri()) {
+    return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+  }
+  try {
+    const db = await getDb();
+    const doc = await db.collection('wa_bridge').findOne({ _id: 'state' });
+    const updatedMs = doc?.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
+    const workerOnline = Boolean(doc && Number.isFinite(updatedMs) && Date.now() - updatedMs < WA_BRIDGE_STALE_MS);
+    if (!workerOnline) {
+      return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+    }
+    return {
+      status: doc.status || 'Disconnected',
+      qr: doc.qr || null,
+      pairingCode: doc.pairingCode || null,
+      account: doc.account || null,
+      lastError: doc.lastError || null,
+      workerOnline: true,
+    };
+  } catch (err) {
+    console.error('Read remote WhatsApp state error:', err.message);
+    return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+  }
+}
+
 let wa = {
-  getState: () => ({ status: 'Desktop worker required (Vercel)', qr: null, account: null, lastError: null }),
-  connect: () => 'Desktop worker required (Vercel)',
+  getState: () => ({ status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false }),
+  connect: () => 'Worker offline',
   disconnect: async () => {},
   processQueue: async () => {},
   init: async () => {},
@@ -172,7 +206,7 @@ let wa = {
 if (!IS_VERCEL) {
   const localModule = './whatsapp-local';
   const { createWhatsAppManager } = require(localModule);
-  wa = createWhatsAppManager({ getCollections, day });
+  wa = createWhatsAppManager({ getCollections, getDb, hasMongoUri, day });
 }
 
 const ONE_TIME_SERVICE = 'DentingPainting';
@@ -469,12 +503,13 @@ app.get('/api/state', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { jobs, messages, mode } = await getCollections();
-    const [jobList, msgList] = await Promise.all([
+    const [jobList, msgList, waState] = await Promise.all([
       jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
       messages.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
+      IS_VERCEL ? getRemoteWaState() : Promise.resolve(wa.getState()),
     ]);
     res.json({
-      ...wa.getState(),
+      ...waState,
       storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
       jobs: jobList,
       messages: msgList,
@@ -485,16 +520,69 @@ app.get('/api/state', async (req, res) => {
   }
 });
 
-app.post('/api/connect', (req, res) => {
-  if (IS_VERCEL) {
-    return res.status(400).json({
-      error: 'WhatsApp Web QR requires a local desktop process (npm start). Queued messages are saved safely in MongoDB Atlas.',
-    });
+app.post('/api/connect', async (req, res) => {
+  const rawPhone = req.body && typeof req.body.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
+  let cleanPhone = '';
+  if (rawPhone) {
+    cleanPhone = normalizePairingPhone(rawPhone);
+    if (!cleanPhone) {
+      return res.status(400).json({ error: 'Enter a valid 10-digit mobile number (or number with country code).' });
+    }
   }
-  res.json({ status: wa.connect() });
+
+  if (IS_VERCEL) {
+    if (!requireDbConfig(res)) return;
+    const remote = await getRemoteWaState();
+    if (!remote.workerOnline) {
+      return res.status(400).json({
+        error: 'WhatsApp worker is offline. Run "npm start" or "npm run worker" on your studio PC (or Node host), then tap Link here.',
+      });
+    }
+    try {
+      const db = await getDb();
+      const col = db.collection('wa_bridge');
+      await col.updateOne(
+        { _id: 'command' },
+        { $set: { action: 'connect', phoneNumber: cleanPhone, requestedAt: new Date() } },
+        { upsert: true }
+      );
+      await col.updateOne(
+        { _id: 'state' },
+        { $set: { status: 'Starting', qr: null, pairingCode: null, lastError: null, updatedAt: new Date() } },
+        { upsert: true }
+      );
+      return res.json({ status: 'Starting' });
+    } catch (err) {
+      console.error('Remote connect error:', err.message);
+      return res.status(500).json({ error: 'Unable to send WhatsApp connect command.' });
+    }
+  }
+
+  res.json({ status: wa.connect({ phoneNumber: cleanPhone, forceRestart: Boolean(cleanPhone) }) });
 });
 
 app.post('/api/disconnect', async (req, res) => {
+  if (IS_VERCEL) {
+    if (!requireDbConfig(res)) return;
+    try {
+      const db = await getDb();
+      const col = db.collection('wa_bridge');
+      await col.updateOne(
+        { _id: 'command' },
+        { $set: { action: 'disconnect', requestedAt: new Date() } },
+        { upsert: true }
+      );
+      await col.updateOne(
+        { _id: 'state' },
+        { $set: { status: 'Disconnected', qr: null, pairingCode: null, account: null, lastError: null, updatedAt: new Date() } },
+        { upsert: true }
+      );
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('Remote disconnect error:', err.message);
+      return res.status(500).json({ error: 'Unable to disconnect WhatsApp session.' });
+    }
+  }
   try {
     await wa.disconnect();
     res.json({ ok: true });

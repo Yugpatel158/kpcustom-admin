@@ -27,14 +27,78 @@ function getWhatsAppPhone(info) {
   return /^[1-9]\d{6,14}$/.test(phone) ? phone : '';
 }
 
-function createWhatsAppManager({ getCollections, day }) {
+function normalizePairingPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 10) digits = '91' + digits;
+  return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
+}
+
+function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
   let client = null;
   let status = 'Disconnected';
   let qr = null;
+  let pairingCode = null;
   let account = null;
   let lastError = null;
   let busy = false;
   let rerun = false;
+  let syncTimer = null;
+  let syncInFlight = false;
+
+  async function publishState() {
+    if (!hasMongoUri || !hasMongoUri() || !getDb) return;
+    try {
+      const db = await getDb();
+      await db.collection('wa_bridge').updateOne(
+        { _id: 'state' },
+        {
+          $set: {
+            status,
+            qr,
+            pairingCode,
+            account,
+            lastError,
+            updatedAt: new Date(),
+          },
+        },
+        { upsert: true }
+      );
+    } catch (err) {
+      console.error('WhatsApp bridge publish error:', err.message);
+    }
+  }
+
+  function setState(patch) {
+    if ('status' in patch) status = patch.status;
+    if ('qr' in patch) qr = patch.qr;
+    if ('pairingCode' in patch) pairingCode = patch.pairingCode;
+    if ('account' in patch) account = patch.account;
+    if ('lastError' in patch) lastError = patch.lastError;
+    publishState();
+  }
+
+  async function pollRemoteCommand() {
+    if (syncInFlight || !hasMongoUri || !hasMongoUri() || !getDb) return;
+    syncInFlight = true;
+    try {
+      const db = await getDb();
+      const col = db.collection('wa_bridge');
+      const cmd = await col.findOne({ _id: 'command' });
+      if (cmd) {
+        await col.deleteOne({ _id: 'command' });
+        if (cmd.action === 'connect') {
+          connect({ phoneNumber: cmd.phoneNumber || '', forceRestart: true });
+        } else if (cmd.action === 'disconnect') {
+          await disconnect();
+        }
+      }
+      await publishState();
+    } catch (err) {
+      console.error('WhatsApp bridge poll error:', err.message);
+    } finally {
+      syncInFlight = false;
+    }
+  }
 
   async function processQueue() {
     if (busy) {
@@ -121,8 +185,13 @@ function createWhatsAppManager({ getCollections, day }) {
     }
   }
 
-  function connect() {
-    if (client && ['Starting', 'Scan QR', 'Syncing session', 'Connected'].includes(status)) {
+  function connect({ phoneNumber = '', forceRestart = false } = {}) {
+    const cleanPhone = phoneNumber ? normalizePairingPhone(phoneNumber) : '';
+    if (
+      !forceRestart &&
+      client &&
+      ['Starting', 'Scan QR', 'Enter Pairing Code', 'Syncing session', 'Connected'].includes(status)
+    ) {
       return status;
     }
     if (client) {
@@ -131,12 +200,19 @@ function createWhatsAppManager({ getCollections, day }) {
       } catch {}
       client = null;
     }
-    status = 'Starting';
-    qr = null;
-    account = null;
-    lastError = null;
+    if (cleanPhone) {
+      clearSavedSessionDir();
+    }
 
-    const c = new Client({
+    setState({
+      status: 'Starting',
+      qr: null,
+      pairingCode: null,
+      account: null,
+      lastError: null,
+    });
+
+    const clientOpts = {
       authStrategy: new LocalAuth(),
       puppeteer: {
         headless: true,
@@ -147,55 +223,92 @@ function createWhatsAppManager({ getCollections, day }) {
           '--disable-gpu',
         ],
       },
-    });
+    };
+    if (cleanPhone) {
+      clientOpts.pairWithPhoneNumber = {
+        phoneNumber: cleanPhone,
+        showNotification: true,
+      };
+    }
+
+    const c = new Client(clientOpts);
     client = c;
 
     c.on('qr', async (value) => {
-      if (client === c) {
-        qr = await QR.toDataURL(value, {
+      if (client === c && !cleanPhone) {
+        const qrDataUrl = await QR.toDataURL(value, {
           margin: 1,
           width: 280,
           color: { dark: '#0b162c', light: '#ffffff' },
         });
-        status = 'Scan QR';
-        lastError = null;
+        setState({
+          status: 'Scan QR',
+          qr: qrDataUrl,
+          pairingCode: null,
+          lastError: null,
+        });
+      }
+    });
+
+    c.on('code', (code) => {
+      if (client === c) {
+        const raw = String(code || '').trim().toUpperCase();
+        const formatted = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
+        setState({
+          status: 'Enter Pairing Code',
+          qr: null,
+          pairingCode: formatted,
+          lastError: null,
+        });
       }
     });
 
     c.on('loading_screen', () => {
       if (client === c && status !== 'Connected') {
-        status = 'Syncing session';
-        qr = null;
+        setState({
+          status: 'Syncing session',
+          qr: null,
+          pairingCode: null,
+        });
       }
     });
 
     c.on('authenticated', () => {
       if (client === c) {
-        status = 'Syncing session';
-        qr = null;
-        lastError = null;
+        setState({
+          status: 'Syncing session',
+          qr: null,
+          pairingCode: null,
+          lastError: null,
+        });
       }
     });
 
     c.on('ready', () => {
       if (client === c) {
-        status = 'Connected';
-        qr = null;
-        lastError = null;
-        account = {
-          name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
-          phone: getWhatsAppPhone(c.info),
-        };
+        setState({
+          status: 'Connected',
+          qr: null,
+          pairingCode: null,
+          lastError: null,
+          account: {
+            name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
+            phone: getWhatsAppPhone(c.info),
+          },
+        });
         processQueue();
       }
     });
 
     c.on('auth_failure', (msg) => {
       if (client === c) {
-        status = 'Authentication failed';
-        lastError = String(msg || 'Phone session rejected. Please re-link via QR.');
-        qr = null;
-        account = null;
+        setState({
+          status: 'Authentication failed',
+          lastError: String(msg || 'Phone session rejected. Please re-link.'),
+          qr: null,
+          pairingCode: null,
+          account: null,
+        });
         client = null;
         c.destroy()
           .catch(() => {})
@@ -206,10 +319,13 @@ function createWhatsAppManager({ getCollections, day }) {
     c.on('disconnected', (reason) => {
       if (client === c) {
         const loggedOut = String(reason || '').toUpperCase() === 'LOGOUT';
-        status = 'Disconnected';
-        lastError = loggedOut ? null : reason ? `Disconnected (${reason})` : null;
-        qr = null;
-        account = null;
+        setState({
+          status: 'Disconnected',
+          lastError: loggedOut ? null : reason ? `Disconnected (${reason})` : null,
+          qr: null,
+          pairingCode: null,
+          account: null,
+        });
         client = null;
         c.destroy()
           .catch(() => {})
@@ -221,11 +337,14 @@ function createWhatsAppManager({ getCollections, day }) {
 
     c.initialize().catch((err) => {
       if (client === c) {
-        status = 'Connection failed';
-        lastError = String(err?.message || 'Unable to launch WhatsApp Web browser session.');
+        setState({
+          status: 'Connection failed',
+          lastError: String(err?.message || 'Unable to launch WhatsApp Web browser session.'),
+          qr: null,
+          pairingCode: null,
+          account: null,
+        });
         client = null;
-        qr = null;
-        account = null;
         c.destroy().catch(() => {});
       }
     });
@@ -237,10 +356,13 @@ function createWhatsAppManager({ getCollections, day }) {
     const c = client;
     const wasConnected = status === 'Connected';
     client = null;
-    qr = null;
-    account = null;
-    lastError = null;
-    status = 'Disconnected';
+    setState({
+      status: 'Disconnected',
+      qr: null,
+      pairingCode: null,
+      account: null,
+      lastError: null,
+    });
     if (c) {
       try {
         if (wasConnected) {
@@ -262,6 +384,12 @@ function createWhatsAppManager({ getCollections, day }) {
       console.error('Could not recover sending messages on boot:', err.message);
     }
 
+    await publishState();
+    if (!syncTimer) {
+      syncTimer = setInterval(pollRemoteCommand, 2000);
+      syncTimer.unref?.();
+    }
+
     if (fs.existsSync(AUTH_SESSION_DIR)) {
       connect();
     }
@@ -269,7 +397,7 @@ function createWhatsAppManager({ getCollections, day }) {
   }
 
   return {
-    getState: () => ({ status, qr, account, lastError }),
+    getState: () => ({ status, qr, pairingCode, account, lastError, workerOnline: true }),
     connect,
     disconnect,
     processQueue,
@@ -277,4 +405,4 @@ function createWhatsAppManager({ getCollections, day }) {
   };
 }
 
-module.exports = { createWhatsAppManager };
+module.exports = { createWhatsAppManager, normalizePairingPhone };
