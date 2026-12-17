@@ -2899,7 +2899,7 @@ textarea {
   .crumb span:not(:last-child) {
     display: none;
   }
-  .topbar-right .btn.btn-primary {
+  .topbar-right .btn {
     display: none;
   }
   .page-content {
