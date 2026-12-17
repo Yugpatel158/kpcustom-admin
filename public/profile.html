@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Profile — KPCustom Detailing Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700&family=Unbounded:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-page="profile">
+  <div class="studio-backdrop" aria-hidden="true">
+    <div class="studio-grid"></div>
+  </div>
+
+  <div id="appShell" class="app-layout" hidden>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <a href="/" class="brand-mark">
+          <div class="brand-crest" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L20 6v6c0 5.2-3.4 9.2-8 10-4.6-.8-8-4.8-8-10V6l8-4z"/>
+              <path d="M8.5 12l2.5 2.5 4.5-5"/>
+            </svg>
+          </div>
+          <div>
+            <span class="brand-name">KP<span>Custom</span></span>
+            <span class="brand-sub">Detailing Studio</span>
+          </div>
+        </a>
+
+        <nav class="side-nav" aria-label="Studio pages">
+          <div class="nav-section-label">Workspace</div>
+          <a href="/" class="side-link" data-nav="overview">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              Overview
+            </span>
+          </a>
+          <a href="/customers.html" class="side-link" data-nav="customers">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              Customers
+            </span>
+          </a>
+          <a href="/add-customer.html" class="side-link" data-nav="add-customer">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+              Add Customer
+            </span>
+          </a>
+          <a href="/maintenance.html" class="side-link" data-nav="maintenance">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+              Maintenance
+            </span>
+          </a>
+          <a href="/whatsapp.html" class="side-link" data-nav="whatsapp">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+              WhatsApp
+            </span>
+          </a>
+
+          <div class="nav-section-label">Account</div>
+          <a href="/profile.html" class="side-link active" data-nav="profile">
+            <span class="side-link-inner">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              My Profile
+            </span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="advisor-chip">
+          <div class="advisor-avatar" id="sideAvatar">KP</div>
+          <div>
+            <span class="advisor-name" id="sideAdvisorName">Studio Admin</span>
+            <span class="advisor-role">KPCustom Detailing Studio</span>
+          </div>
+        </div>
+        <button id="exit" type="button" class="dark-ghost sm">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          Admin logout
+        </button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <button id="menuToggle" type="button" class="menu-toggle" aria-label="Open menu">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <div class="crumb">
+              <span>KPCustom Detailing Studio</span>
+              <span>/</span>
+              <strong>My Profile</strong>
+            </div>
+          </div>
+
+          <div class="topbar-right">
+            <a href="/whatsapp.html" id="headerWaPill" class="live-pill" data-tone="idle">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span id="headerWaText">WhatsApp: Disconnected</span>
+            </a>
+            <a href="/add-customer.html" class="btn btn-primary sm">+ Add Customer</a>
+          </div>
+        </div>
+      </header>
+
+      <main class="page-content">
+        <div id="notice" class="notice-banner" role="status" aria-live="polite"></div>
+
+        <div class="page-hero">
+          <div>
+            <span class="eyebrow">Studio Account</span>
+            <h1>My Profile &amp; Preferences</h1>
+            <p>Manage advisor identity, intake defaults, session security, and local studio backups.</p>
+          </div>
+        </div>
+
+        <div class="profile-banner">
+          <div class="profile-id">
+            <div class="profile-avatar-lg" id="profileAvatarLg">KP</div>
+            <div>
+              <h2 id="profileDisplayHeading" style="font-family:var(--font-display); margin:0 0 4px; font-size:28px; font-weight:600;">Studio Admin</h2>
+              <p style="margin:0; color:#93c5fd; font-size:13.5px;">KPCustom Detailing Studio · Administrator Access · Active Session</p>
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button id="exportBackup" type="button" class="btn-primary sm">Export JSON Backup</button>
+            <button id="profileLogout" type="button" class="dark-ghost sm" style="width:auto;">Sign out</button>
+          </div>
+        </div>
+
+        <div class="grid-equal">
+          <section class="studio-card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Advisor Settings</div>
+                <h2>Workspace preferences</h2>
+                <p class="card-desc">Saved locally in this browser for your studio workstation.</p>
+              </div>
+            </div>
+
+            <form id="profileForm" style="display:flex; flex-direction:column; gap:16px;">
+              <label>
+                Advisor display name
+                <input id="prefAdvisorName" name="advisorName" placeholder="Studio Admin" maxlength="40">
+              </label>
+
+              <label>
+                Default service package (Add Customer)
+                <select id="prefDefaultService" name="defaultService">
+                  <option value="PPF">PPF — Paint Protection Film</option>
+                  <option value="Wrap">Wrap — Bespoke Vinyl</option>
+                  <option value="Coating">Coating — 9H Ceramic</option>
+                </select>
+              </label>
+
+              <label>
+                Default maintenance duration
+                <select id="prefDefaultYears" name="defaultYears">
+                  <option value="3">3 Years</option>
+                  <option value="5">5 Years</option>
+                </select>
+              </label>
+
+              <button type="submit" class="btn-primary">Save preferences</button>
+            </form>
+          </section>
+
+          <section class="studio-card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Studio Diagnostics</div>
+                <h2>Atelier summary</h2>
+                <p class="card-desc">Live overview of studio storage and delivery metrics.</p>
+              </div>
+            </div>
+
+            <div class="info-list" id="profileSummary"></div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

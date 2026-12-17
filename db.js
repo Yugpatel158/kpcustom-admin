@@ -1,0 +1,223 @@
+const fs = require('fs');
+const path = require('path');
+const { MongoClient } = require('mongodb');
+
+const DB_NAME = process.env.MONGODB_DB || 'kpcustom_studio';
+const JSON_FILE = path.join(__dirname, 'data.json');
+
+function hasPlaceholder(uri) {
+  return /<(db_password|password|username|cluster)>/i.test(String(uri || ''));
+}
+
+function hasMongoUri() {
+  const uri = String(process.env.MONGODB_URI || '').trim();
+  return Boolean(uri) && !hasPlaceholder(uri);
+}
+
+function getUri() {
+  const uri = String(process.env.MONGODB_URI || '').trim();
+  if (!uri) {
+    throw new Error('Missing MONGODB_URI environment variable.');
+  }
+  if (hasPlaceholder(uri)) {
+    throw new Error('Replace <db_password> placeholder in MONGODB_URI with your real MongoDB Atlas password.');
+  }
+  return uri;
+}
+
+function getGlobalCache() {
+  if (!globalThis.__kpMongo) {
+    globalThis.__kpMongo = {
+      clientPromise: null,
+      indexesPromise: null,
+    };
+  }
+  return globalThis.__kpMongo;
+}
+
+function getClientPromise() {
+  const cache = getGlobalCache();
+  if (!cache.clientPromise) {
+    const client = new MongoClient(getUri(), {
+      maxPoolSize: 5,
+      minPoolSize: 0,
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
+    });
+    cache.clientPromise = client.connect().catch((err) => {
+      cache.clientPromise = null;
+      throw err;
+    });
+  }
+  return cache.clientPromise;
+}
+
+async function ensureIndexes(db) {
+  const cache = getGlobalCache();
+  if (!cache.indexesPromise) {
+    cache.indexesPromise = Promise.all([
+      db.collection('jobs').createIndex({ id: 1 }, { unique: true }),
+      db.collection('jobs').createIndex({ createdAt: 1 }),
+      db.collection('messages').createIndex({ id: 1 }, { unique: true }),
+      db.collection('messages').createIndex({ jobId: 1 }),
+      db.collection('messages').createIndex({ status: 1, due: 1 }),
+    ]).catch((err) => {
+      cache.indexesPromise = null;
+      throw err;
+    });
+  }
+  return cache.indexesPromise;
+}
+
+async function getDb() {
+  const client = await getClientPromise();
+  const db = client.db(DB_NAME);
+  await ensureIndexes(db);
+  return db;
+}
+
+/* Local JSON fallback adapter (used only locally when MONGODB_URI is empty) */
+let jsonCache = null;
+
+function loadJsonStore() {
+  if (!jsonCache) {
+    jsonCache = fs.existsSync(JSON_FILE)
+      ? JSON.parse(fs.readFileSync(JSON_FILE, 'utf8'))
+      : { jobs: [], messages: [] };
+    if (!Array.isArray(jsonCache.jobs)) jsonCache.jobs = [];
+    if (!Array.isArray(jsonCache.messages)) jsonCache.messages = [];
+  }
+  return jsonCache;
+}
+
+function saveJsonStore() {
+  const data = loadJsonStore();
+  fs.writeFileSync(JSON_FILE + '.tmp', JSON.stringify(data, null, 2));
+  fs.renameSync(JSON_FILE + '.tmp', JSON_FILE);
+}
+
+function matchesFilter(doc, filter = {}) {
+  return Object.entries(filter).every(([key, cond]) => {
+    if (key === 'maintenance.due') {
+      return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => m.due === cond);
+    }
+    const val = doc[key];
+    if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+      if ('$lte' in cond && !(String(val || '') <= String(cond.$lte))) return false;
+      if ('$in' in cond && !cond.$in.includes(val)) return false;
+      return true;
+    }
+    return val === cond;
+  });
+}
+
+function applyUpdate(doc, filter, update) {
+  if (update.$set) {
+    for (const [k, v] of Object.entries(update.$set)) {
+      if (k.startsWith('maintenance.$.') && 'maintenance.due' in filter) {
+        const subKey = k.slice('maintenance.$.'.length);
+        const item = (doc.maintenance || []).find((m) => m.due === filter['maintenance.due']);
+        if (item) item[subKey] = v;
+      } else {
+        doc[k] = v;
+      }
+    }
+  }
+  if (update.$unset) {
+    for (const k of Object.keys(update.$unset)) {
+      delete doc[k];
+    }
+  }
+}
+
+function makeJsonCollection(key) {
+  const getArr = () => loadJsonStore()[key];
+  return {
+    find(filter = {}) {
+      let items = getArr().filter((d) => matchesFilter(d, filter)).map((d) => ({ ...d }));
+      return {
+        sort(sortSpec = {}) {
+          const entries = Object.entries(sortSpec);
+          items.sort((a, b) => {
+            for (const [field, dir] of entries) {
+              const av = String(a[field] || '');
+              const bv = String(b[field] || '');
+              if (av !== bv) return av < bv ? -dir : dir;
+            }
+            return 0;
+          });
+          return this;
+        },
+        async toArray() {
+          return items;
+        },
+      };
+    },
+    async findOne(filter = {}) {
+      const found = getArr().find((d) => matchesFilter(d, filter));
+      return found ? { ...found } : null;
+    },
+    async insertOne(doc) {
+      getArr().push({ ...doc });
+      saveJsonStore();
+      return { insertedId: doc.id };
+    },
+    async insertMany(docs) {
+      for (const d of docs) getArr().push({ ...d });
+      saveJsonStore();
+      return { insertedCount: docs.length };
+    },
+    async updateOne(filter, update) {
+      const doc = getArr().find((d) => matchesFilter(d, filter));
+      if (!doc) return { matchedCount: 0, modifiedCount: 0 };
+      applyUpdate(doc, filter, update);
+      saveJsonStore();
+      return { matchedCount: 1, modifiedCount: 1 };
+    },
+    async updateMany(filter, update) {
+      let count = 0;
+      for (const doc of getArr()) {
+        if (matchesFilter(doc, filter)) {
+          applyUpdate(doc, filter, update);
+          count++;
+        }
+      }
+      if (count) saveJsonStore();
+      return { matchedCount: count, modifiedCount: count };
+    },
+    async deleteMany(filter = {}) {
+      const store = loadJsonStore();
+      const before = store[key].length;
+      store[key] = store[key].filter((doc) => !matchesFilter(doc, filter));
+      const deletedCount = before - store[key].length;
+      if (deletedCount) saveJsonStore();
+      return { deletedCount };
+    },
+  };
+}
+
+async function getCollections() {
+  if (!hasMongoUri() && !process.env.VERCEL) {
+    return {
+      db: null,
+      mode: 'local-json',
+      jobs: makeJsonCollection('jobs'),
+      messages: makeJsonCollection('messages'),
+    };
+  }
+  const db = await getDb();
+  return {
+    db,
+    mode: 'mongodb-atlas',
+    jobs: db.collection('jobs'),
+    messages: db.collection('messages'),
+  };
+}
+
+module.exports = {
+  DB_NAME,
+  hasMongoUri,
+  getClientPromise,
+  getDb,
+  getCollections,
+};
