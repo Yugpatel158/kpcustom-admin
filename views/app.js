@@ -884,6 +884,7 @@ function renderWhatsAppPage() {
     const idleEl = $('waIdleState');
     const loadingEl = $('waLoadingState');
     const connectedEl = $('waConnectedState');
+    const isVercel = state.environment === 'vercel';
     const isWorkerOffline =
       state.workerOnline === false ||
       state.status === 'Worker offline' ||
@@ -938,9 +939,13 @@ function renderWhatsAppPage() {
       }
     }
 
-    if ($('waIdleSteps')) $('waIdleSteps').hidden = isWorkerOffline;
+    if ($('waIdleSteps')) $('waIdleSteps').hidden = isWorkerOffline || isVercel;
     if ($('waIdleTitle') && $('waIdleCopy')) {
-      if (isWorkerOffline) {
+      if (isVercel) {
+        $('waIdleTitle').textContent = 'Pair WhatsApp on your studio PC';
+        $('waIdleCopy').textContent =
+          'Vercel cannot keep a WhatsApp connection running. Set the same MONGODB_URI on your studio PC, run npm start, and scan the QR at http://localhost:3000/whatsapp. This dashboard will show that connection.';
+      } else if (isWorkerOffline) {
         $('waIdleTitle').textContent = 'WhatsApp gateway unavailable';
         $('waIdleCopy').textContent =
           'Unable to reach the WhatsApp session store. Verify database connectivity and try again.';
@@ -966,12 +971,14 @@ function renderWhatsAppPage() {
 
     if ($('connect')) {
       $('connect').hidden = isConnected;
-      $('connect').disabled = isConnected || isLoading || isQr || isWorkerOffline;
-      $('connect').textContent = isQr
-        ? 'Awaiting QR scan...'
-        : isLoading
-        ? 'Connecting...'
-        : 'Link WhatsApp via QR';
+      $('connect').disabled = isConnected || isLoading || isQr || isWorkerOffline || isVercel;
+      $('connect').textContent = isVercel
+        ? 'Pair on studio PC'
+        : isQr
+          ? 'Awaiting QR scan...'
+          : isLoading
+            ? 'Connecting...'
+            : 'Link WhatsApp via QR';
     }
     if ($('disconnect')) {
       const showDisconnect = isConnected || isQr || isLoading;

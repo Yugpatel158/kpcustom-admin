@@ -16,6 +16,8 @@ const VIEWS_DIR = path.join(__dirname, 'views');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_COOKIE_NAME = 'kpcustom_sid';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days, renewed on every request
+const VERCEL_PAIRING_ERROR =
+  'Pair WhatsApp from the persistent studio PC, not Vercel. Set MONGODB_URI in the studio PC .env to the same value configured in Vercel, run npm start, and scan at http://localhost:3000/whatsapp.';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -711,6 +713,11 @@ app.get('/api/whatsapp/pair', async (req, res) => {
     } catch {}
   };
 
+  if (IS_VERCEL) {
+    writeEvent('pair_error', { error: VERCEL_PAIRING_ERROR });
+    return res.end();
+  }
+
   const current = IS_VERCEL ? await getRemoteWaState() : wa.getState();
   if (current.status === 'Connected') {
     writeEvent('connected', current);
@@ -776,6 +783,9 @@ app.get('/api/whatsapp/pair', async (req, res) => {
 
 app.post('/api/connect', async (req, res) => {
   if (!requireDbConfig(res)) return;
+  if (IS_VERCEL) {
+    return res.status(503).json({ error: VERCEL_PAIRING_ERROR });
+  }
   try {
     const current = IS_VERCEL ? await getRemoteWaState() : wa.getState();
     if (current.status === 'Connected') {
