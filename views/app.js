@@ -877,6 +877,13 @@ function renderWhatsAppPage() {
         qrEl.src = state.qr;
         qrEl.hidden = false;
         qrStage.hidden = false;
+        if ($('qrCountdown')) {
+          const ageSec = state.qrGeneratedAt
+            ? Math.max(0, Math.floor((Date.now() - Number(state.qrGeneratedAt)) / 1000))
+            : 0;
+          const remaining = Math.max(1, 58 - ageSec);
+          $('qrCountdown').textContent = `Scan within ${remaining}s · refreshes automatically if expired`;
+        }
       } else {
         qrEl.hidden = true;
         qrStage.hidden = true;
@@ -905,16 +912,16 @@ function renderWhatsAppPage() {
     if ($('waIdleSteps')) $('waIdleSteps').hidden = isWorkerOffline;
     if ($('waIdleTitle') && $('waIdleCopy')) {
       if (isWorkerOffline) {
-        $('waIdleTitle').textContent = 'Studio WhatsApp worker is offline';
+        $('waIdleTitle').textContent = 'WhatsApp gateway unavailable';
         $('waIdleCopy').textContent =
-          'Start "npm start" or "npm run worker" on your studio PC (or Node host) using the same MONGODB_URI as Vercel, then link WhatsApp via QR here.';
+          'Unable to reach the WhatsApp session store. Verify database connectivity and try again.';
       } else if (meta.tone === 'error') {
         $('waIdleTitle').textContent = 'WhatsApp pairing needs attention';
-        $('waIdleCopy').textContent = 'The previous WhatsApp Web session could not be restored. Scan a new QR code to link again.';
+        $('waIdleCopy').textContent = 'The previous WhatsApp session could not be restored. Click Link WhatsApp via QR to scan a new QR code.';
       } else {
         $('waIdleTitle').textContent = 'Link your studio business phone';
         $('waIdleCopy').textContent =
-          'Link your studio WhatsApp account on any device by scanning the QR code with WhatsApp.';
+          'Click Link WhatsApp via QR below, then scan the QR code from WhatsApp → Linked Devices.';
       }
     }
 
@@ -2040,7 +2047,15 @@ if ($('connect')) {
   $('connect').addEventListener('click', async () => {
     $('connect').disabled = true;
     try {
-      await action(() => api('connect', {}), 'Initializing WhatsApp studio session...');
+      await action(async () => {
+        const res = await api('connect', {});
+        if (state && res) {
+          state.status = res.status || 'Starting';
+          state.qr = res.qr || null;
+          state.qrGeneratedAt = res.qrGeneratedAt || null;
+          renderWhatsAppPage();
+        }
+      }, 'WhatsApp QR session ready. Scan with WhatsApp → Linked Devices.');
     } finally {
       if (state) renderWhatsAppPage();
     }

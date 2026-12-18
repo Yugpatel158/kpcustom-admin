@@ -1,44 +1,62 @@
-const fs = require('fs');
-const path = require('path');
 const QR = require('qrcode');
-const { Client, LocalAuth } = require('whatsapp-web.js');
+const pino = require('pino');
 
-const AUTH_SESSION_DIR = path.join(__dirname, '.wwebjs_auth', 'session');
+const DEFAULT_WA_VERSION = [2, 3000, 1027934701];
+const PAIRING_FRESH_MS = 130000;
+
+let baileysPromise = null;
+function getBaileys() {
+  if (!baileysPromise) {
+    baileysPromise = import('@whiskeysockets/baileys');
+  }
+  return baileysPromise;
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getWhatsAppPhone(info) {
-  const wid = info?.wid || info?.me;
-  const server = String(wid?.server || '').toLowerCase();
-  const serialized =
-    typeof wid === 'string' ? wid : String(wid?._serialized || wid?.$1 || '');
-
-  if (server && !['c.us', 's.whatsapp.net'].includes(server)) return '';
-
-  let user = typeof wid?.user === 'string' ? wid.user : '';
-  if (!user && serialized) {
-    const match = serialized.match(/^([^@]+)@(c\.us|s\.whatsapp\.net)$/i);
-    if (match) user = match[1];
-  }
-
-  const phone = user.split(':')[0].replace(/\D/g, '');
-  return /^[1-9]\d{6,14}$/.test(phone) ? phone : '';
+function extractPhoneFromJid(jid) {
+  const raw = String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+  return /^[1-9]\d{6,14}$/.test(raw) ? raw : '';
 }
 
-function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
-  let client = null;
-  let status = 'Disconnected';
-  let qr = null;
-  let account = null;
-  let lastError = null;
-  let busy = false;
-  let rerun = false;
-  let syncTimer = null;
-  let syncInFlight = false;
-  let lastBridgeErrorKey = '';
-  let lastBridgeErrorAt = 0;
+function accountFromUser(user) {
+  if (!user) return null;
+  const phone = extractPhoneFromJid(user.id || user.jid);
+  const name = String(user.name || user.verifiedName || 'Studio WhatsApp').trim() || 'Studio WhatsApp';
+  if (!phone && !name) return null;
+  return { name, phone };
+}
+
+function createWhatsAppManager({
+  getCollections,
+  getDb,
+  hasMongoUri,
+  getSetting,
+  setSetting,
+  day,
+  isVercel = false,
+}) {
+  if (!globalThis.__kpWaRuntime) {
+    globalThis.__kpWaRuntime = {
+      sock: null,
+      status: 'Disconnected',
+      qr: null,
+      qrGeneratedAt: null,
+      account: null,
+      lastError: null,
+      busy: false,
+      rerun: false,
+      generation: 0,
+      lastBridgeErrorKey: '',
+      lastBridgeErrorAt: 0,
+      queueTimer: null,
+      reconnectTimer: null,
+      authWriteChain: Promise.resolve(),
+    };
+  }
+  const rt = globalThis.__kpWaRuntime;
 
   function logBridgeError(label, err) {
     const msg = String(err?.message || err || 'Unknown error');
@@ -46,11 +64,16 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       ? 'MongoDB Atlas rejected the TLS handshake (SSL alert 80). Check Atlas Network Access (IP allowlist) and cluster status.'
       : msg;
     const now = Date.now();
-    if (clean !== lastBridgeErrorKey || now - lastBridgeErrorAt >= 60000) {
-      lastBridgeErrorKey = clean;
-      lastBridgeErrorAt = now;
+    if (clean !== rt.lastBridgeErrorKey || now - rt.lastBridgeErrorAt >= 60000) {
+      rt.lastBridgeErrorKey = clean;
+      rt.lastBridgeErrorAt = now;
       console.error(`${label}:`, clean);
     }
+  }
+
+  function queueAuthWrite(fn) {
+    rt.authWriteChain = rt.authWriteChain.then(fn, fn);
+    return rt.authWriteChain;
   }
 
   async function publishState() {
@@ -61,10 +84,11 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         { _id: 'state' },
         {
           $set: {
-            status,
-            qr,
-            account,
-            lastError,
+            status: rt.status,
+            qr: rt.qr,
+            qrGeneratedAt: rt.qrGeneratedAt,
+            account: rt.account,
+            lastError: rt.lastError,
             updatedAt: new Date(),
           },
           $unset: { pairingCode: '' },
@@ -77,55 +101,695 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
   }
 
   function setState(patch) {
-    if ('status' in patch) status = patch.status;
-    if ('qr' in patch) qr = patch.qr;
-    if ('account' in patch) account = patch.account;
-    if ('lastError' in patch) lastError = patch.lastError;
-    publishState();
+    if ('status' in patch) rt.status = patch.status;
+    if ('qr' in patch) rt.qr = patch.qr;
+    if ('qrGeneratedAt' in patch) rt.qrGeneratedAt = patch.qrGeneratedAt;
+    if ('account' in patch) rt.account = patch.account;
+    if ('lastError' in patch) rt.lastError = patch.lastError;
+    return publishState();
   }
 
-  async function pollRemoteCommand() {
-    if (syncInFlight || !hasMongoUri || !hasMongoUri() || !getDb) return;
-    syncInFlight = true;
+  async function loadAuthState() {
+    const baileys = await getBaileys();
+    const { BufferJSON, initAuthCreds, proto } = baileys;
+
+    if (hasMongoUri && hasMongoUri() && getDb) {
+      const db = await getDb();
+      const col = db.collection('wa_auth');
+      const credsDoc = await col.findOne({ _id: 'creds' });
+      const creds =
+        credsDoc && typeof credsDoc.data === 'string'
+          ? JSON.parse(credsDoc.data, BufferJSON.reviver)
+          : initAuthCreds();
+      const keyCache = new Map();
+
+      const saveCreds = () =>
+        queueAuthWrite(async () => {
+          const freshDb = await getDb();
+          await freshDb.collection('wa_auth').updateOne(
+            { _id: 'creds' },
+            {
+              $set: {
+                data: JSON.stringify(creds, BufferJSON.replacer),
+                registered: Boolean(creds?.registered),
+                me: creds?.me || null,
+                updatedAt: new Date(),
+              },
+            },
+            { upsert: true }
+          );
+        }).catch((err) => logBridgeError('WhatsApp creds save error', err));
+
+      const keys = {
+        get: async (type, ids) => {
+          const result = {};
+          const missing = [];
+          for (const id of ids) {
+            const cacheKey = `${type}:${id}`;
+            if (keyCache.has(cacheKey)) {
+              const cached = keyCache.get(cacheKey);
+              if (cached !== null && cached !== undefined) result[id] = cached;
+            } else {
+              missing.push(id);
+            }
+          }
+          if (missing.length) {
+            const freshDb = await getDb();
+            const docIds = missing.map((id) => `key:${type}:${id}`);
+            const docs = await freshDb
+              .collection('wa_auth')
+              .find({ _id: { $in: docIds } })
+              .toArray();
+            const byDocId = new Map(docs.map((d) => [d._id, d]));
+            for (const id of missing) {
+              const docId = `key:${type}:${id}`;
+              const doc = byDocId.get(docId);
+              let value =
+                doc && typeof doc.data === 'string'
+                  ? JSON.parse(doc.data, BufferJSON.reviver)
+                  : null;
+              if (value && type === 'app-state-sync-key' && proto?.Message?.AppStateSyncKeyData) {
+                value = proto.Message.AppStateSyncKeyData.fromObject(value);
+              }
+              keyCache.set(`${type}:${id}`, value);
+              if (value !== null && value !== undefined) result[id] = value;
+            }
+          }
+          return result;
+        },
+        set: async (data) => {
+          const ops = [];
+          for (const category of Object.keys(data || {})) {
+            const catMap = data[category] || {};
+            for (const id of Object.keys(catMap)) {
+              const value = catMap[id];
+              const cacheKey = `${category}:${id}`;
+              const docId = `key:${category}:${id}`;
+              if (value) {
+                keyCache.set(cacheKey, value);
+                ops.push({
+                  updateOne: {
+                    filter: { _id: docId },
+                    update: {
+                      $set: {
+                        type: category,
+                        id,
+                        data: JSON.stringify(value, BufferJSON.replacer),
+                        updatedAt: new Date(),
+                      },
+                    },
+                    upsert: true,
+                  },
+                });
+              } else {
+                keyCache.set(cacheKey, null);
+                ops.push({ deleteOne: { filter: { _id: docId } } });
+              }
+            }
+          }
+          if (!ops.length) return;
+          await queueAuthWrite(async () => {
+            const freshDb = await getDb();
+            await freshDb.collection('wa_auth').bulkWrite(ops, { ordered: false });
+          }).catch((err) => logBridgeError('WhatsApp keys save error', err));
+        },
+      };
+
+      return { state: { creds, keys }, saveCreds };
+    }
+
+    const existing = getSetting ? await getSetting('wa_auth') : null;
+    const store = {
+      creds:
+        existing && typeof existing.creds === 'string'
+          ? JSON.parse(existing.creds, BufferJSON.reviver)
+          : initAuthCreds(),
+      keys:
+        existing && typeof existing.keys === 'string'
+          ? JSON.parse(existing.keys, BufferJSON.reviver)
+          : {},
+    };
+
+    const persistLocal = () =>
+      queueAuthWrite(async () => {
+        if (!setSetting) return;
+        await setSetting('wa_auth', {
+          creds: JSON.stringify(store.creds, BufferJSON.replacer),
+          keys: JSON.stringify(store.keys, BufferJSON.replacer),
+          registered: Boolean(store.creds?.registered),
+          me: store.creds?.me || null,
+          updatedAt: new Date().toISOString(),
+        });
+      }).catch((err) => logBridgeError('Local WhatsApp auth save error', err));
+
+    const keys = {
+      get: async (type, ids) => {
+        const result = {};
+        for (const id of ids) {
+          let value = store.keys[`${type}:${id}`] ?? null;
+          if (value && type === 'app-state-sync-key' && proto?.Message?.AppStateSyncKeyData) {
+            value = proto.Message.AppStateSyncKeyData.fromObject(value);
+          }
+          if (value !== null && value !== undefined) result[id] = value;
+        }
+        return result;
+      },
+      set: async (data) => {
+        for (const category of Object.keys(data || {})) {
+          const catMap = data[category] || {};
+          for (const id of Object.keys(catMap)) {
+            const value = catMap[id];
+            const k = `${category}:${id}`;
+            if (value) store.keys[k] = value;
+            else delete store.keys[k];
+          }
+        }
+        await persistLocal();
+      },
+    };
+
+    return { state: { creds: store.creds, keys }, saveCreds: persistLocal };
+  }
+
+  async function clearAuthState() {
+    await rt.authWriteChain.catch(() => {});
+    if (hasMongoUri && hasMongoUri() && getDb) {
+      try {
+        const db = await getDb();
+        await db.collection('wa_auth').deleteMany({});
+      } catch (err) {
+        logBridgeError('WhatsApp auth clear error', err);
+      }
+      return;
+    }
+    if (setSetting) {
+      await setSetting('wa_auth', {
+        creds: null,
+        keys: null,
+        registered: false,
+        me: null,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  async function getPersistedSessionMeta() {
+    if (hasMongoUri && hasMongoUri() && getDb) {
+      try {
+        const db = await getDb();
+        const doc = await db.collection('wa_auth').findOne(
+          { _id: 'creds' },
+          { projection: { registered: 1, me: 1 } }
+        );
+        return {
+          registered: Boolean(doc?.registered),
+          account: accountFromUser(doc?.me),
+        };
+      } catch (err) {
+        logBridgeError('Read WhatsApp auth meta error', err);
+        return { registered: false, account: null };
+      }
+    }
+    const existing = getSetting ? await getSetting('wa_auth') : null;
+    return {
+      registered: Boolean(existing?.registered),
+      account: accountFromUser(existing?.me),
+    };
+  }
+
+  async function getRemoteState() {
+    if (!hasMongoUri || !hasMongoUri() || !getDb) {
+      return {
+        status: rt.status,
+        qr: rt.qr,
+        qrGeneratedAt: rt.qrGeneratedAt,
+        account: rt.account,
+        lastError: rt.lastError,
+        workerOnline: true,
+      };
+    }
     try {
       const db = await getDb();
-      const col = db.collection('wa_bridge');
-      const cmd = await col.findOne({ _id: 'command' });
-      if (cmd) {
-        await col.deleteOne({ _id: 'command' });
-        if (cmd.action === 'connect') {
-          connect({ forceRestart: true });
-        } else if (cmd.action === 'disconnect') {
-          await disconnect();
-        }
+      const [stateDoc, credsDoc] = await Promise.all([
+        db.collection('wa_bridge').findOne({ _id: 'state' }),
+        db.collection('wa_auth').findOne({ _id: 'creds' }, { projection: { registered: 1, me: 1 } }),
+      ]);
+
+      const bridgeStatus = stateDoc?.status || 'Disconnected';
+      const updatedMs = stateDoc?.updatedAt ? new Date(stateDoc.updatedAt).getTime() : 0;
+      const isFreshPairing =
+        ['Starting', 'Scan QR', 'Syncing session'].includes(bridgeStatus) &&
+        Number.isFinite(updatedMs) &&
+        Date.now() - updatedMs < PAIRING_FRESH_MS;
+
+      if (isFreshPairing) {
+        return {
+          status: bridgeStatus,
+          qr: stateDoc.qr || null,
+          qrGeneratedAt: stateDoc.qrGeneratedAt || null,
+          account: null,
+          lastError: stateDoc.lastError || null,
+          workerOnline: true,
+        };
       }
-      await publishState();
+
+      const isRegistered = Boolean(credsDoc?.registered);
+      if (isRegistered && bridgeStatus !== 'Disconnected' && bridgeStatus !== 'Authentication failed') {
+        return {
+          status: 'Connected',
+          qr: null,
+          qrGeneratedAt: null,
+          account: stateDoc?.account || accountFromUser(credsDoc?.me) || null,
+          lastError: null,
+          workerOnline: true,
+        };
+      }
+
+      const fallbackStatus = ['Authentication failed', 'Connection failed'].includes(bridgeStatus)
+        ? bridgeStatus
+        : 'Disconnected';
+      return {
+        status: fallbackStatus,
+        qr: null,
+        qrGeneratedAt: null,
+        account: null,
+        lastError: stateDoc?.lastError || null,
+        workerOnline: true,
+      };
     } catch (err) {
-      logBridgeError('WhatsApp bridge poll error', err);
-    } finally {
-      syncInFlight = false;
+      logBridgeError('Read remote WhatsApp state error', err);
+      return {
+        status: 'Disconnected',
+        qr: null,
+        qrGeneratedAt: null,
+        account: null,
+        lastError: null,
+        workerOnline: true,
+      };
     }
+  }
+
+  function closeCurrentSocket() {
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+    const s = rt.sock;
+    rt.sock = null;
+    if (s) {
+      try {
+        s.ev.removeAllListeners();
+      } catch {}
+      try {
+        s.end(undefined);
+      } catch {}
+    }
+  }
+
+  async function resolveWaVersion(baileys) {
+    try {
+      const res = await Promise.race([
+        baileys.fetchLatestBaileysVersion(),
+        sleep(3000).then(() => null),
+      ]);
+      if (res && Array.isArray(res.version)) return res.version;
+    } catch {}
+    return DEFAULT_WA_VERSION;
+  }
+
+  function startSocketSession({
+    waitForQrMs = 15000,
+    pairingTimeoutMs = 120000,
+    onReady,
+  } = {}) {
+    const myGen = ++rt.generation;
+    let firstEventResolved = false;
+    let resolveFirstEvent;
+    const firstEventPromise = new Promise((res) => {
+      resolveFirstEvent = (payload) => {
+        if (firstEventResolved) return;
+        firstEventResolved = true;
+        res(payload);
+      };
+    });
+
+    let pairingDoneResolved = false;
+    let resolvePairingDone;
+    const pairingPromise = new Promise((res) => {
+      resolvePairingDone = (payload) => {
+        if (pairingDoneResolved) return;
+        pairingDoneResolved = true;
+        res(payload);
+      };
+    });
+
+    const firstTimer = setTimeout(() => {
+      resolveFirstEvent({
+        status: rt.status,
+        qr: rt.qr,
+        qrGeneratedAt: rt.qrGeneratedAt,
+        account: rt.account,
+        lastError: rt.lastError,
+      });
+    }, waitForQrMs);
+    firstTimer.unref?.();
+
+    const pairingTimer =
+      Number.isFinite(pairingTimeoutMs) && pairingTimeoutMs > 0
+        ? setTimeout(async () => {
+            if (rt.generation !== myGen) return;
+            if (rt.status !== 'Connected') {
+              closeCurrentSocket();
+              await setState({
+                status: 'Disconnected',
+                qr: null,
+                qrGeneratedAt: null,
+                account: null,
+                lastError: 'QR code expired before scanning. Click Link WhatsApp via QR to try again.',
+              });
+            }
+            resolvePairingDone({ status: rt.status });
+          }, pairingTimeoutMs)
+        : null;
+    pairingTimer?.unref?.();
+
+    const finishAll = (payload) => {
+      clearTimeout(firstTimer);
+      if (pairingTimer) clearTimeout(pairingTimer);
+      resolveFirstEvent(payload);
+      resolvePairingDone(payload);
+    };
+
+    const spawn = async () => {
+      if (rt.generation !== myGen) return;
+      const baileys = await getBaileys();
+      const makeWASocket = baileys.default || baileys.makeWASocket;
+      const { DisconnectReason, Browsers } = baileys;
+      const [{ state, saveCreds }, version] = await Promise.all([
+        loadAuthState(),
+        resolveWaVersion(baileys),
+      ]);
+      if (rt.generation !== myGen) return;
+
+      closeCurrentSocket();
+      const sock = makeWASocket({
+        version,
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        browser: Browsers.ubuntu('Chrome'),
+        syncFullHistory: false,
+        markOnlineOnConnect: false,
+        connectTimeoutMs: 20000,
+        qrTimeout: 45000,
+      });
+      rt.sock = sock;
+
+      sock.ev.on('creds.update', saveCreds);
+
+      sock.ev.on('connection.update', async (update) => {
+        if (rt.generation !== myGen || rt.sock !== sock) return;
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+          try {
+            const qrDataUrl = await QR.toDataURL(qr, {
+              margin: 1,
+              width: 280,
+              color: { dark: '#0b162c', light: '#ffffff' },
+            });
+            const generatedAt = Date.now();
+            await setState({
+              status: 'Scan QR',
+              qr: qrDataUrl,
+              qrGeneratedAt: generatedAt,
+              lastError: null,
+            });
+            clearTimeout(firstTimer);
+            resolveFirstEvent({
+              status: 'Scan QR',
+              qr: qrDataUrl,
+              qrGeneratedAt: generatedAt,
+              account: null,
+              lastError: null,
+            });
+          } catch (err) {
+            logBridgeError('QR generation error', err);
+          }
+        }
+
+        if (connection === 'connecting' && rt.status !== 'Scan QR' && rt.status !== 'Connected') {
+          await setState({
+            status: 'Syncing session',
+            qr: null,
+            qrGeneratedAt: null,
+          });
+        }
+
+        if (connection === 'open') {
+          await saveCreds();
+          const account = accountFromUser(sock.user || state.creds?.me);
+          await setState({
+            status: 'Connected',
+            qr: null,
+            qrGeneratedAt: null,
+            lastError: null,
+            account,
+          });
+          finishAll({ status: 'Connected', qr: null, qrGeneratedAt: null, account, lastError: null });
+          if (onReady) onReady();
+          processQueue().catch(() => {});
+        }
+
+        if (connection === 'close') {
+          const statusCode = lastDisconnect?.error?.output?.statusCode;
+          const msg = String(lastDisconnect?.error?.message || '');
+
+          if (statusCode === DisconnectReason.restartRequired) {
+            await setState({
+              status: 'Syncing session',
+              qr: null,
+              qrGeneratedAt: null,
+              lastError: null,
+            });
+            spawn().catch((err) => logBridgeError('WhatsApp restart error', err));
+            return;
+          }
+
+          if (statusCode === DisconnectReason.loggedOut) {
+            closeCurrentSocket();
+            await clearAuthState();
+            await setState({
+              status: 'Authentication failed',
+              qr: null,
+              qrGeneratedAt: null,
+              account: null,
+              lastError: 'WhatsApp session logged out. Scan a new QR code to link again.',
+            });
+            finishAll({ status: 'Authentication failed', qr: null, lastError: rt.lastError });
+            return;
+          }
+
+          closeCurrentSocket();
+          if (!isVercel && state.creds?.registered) {
+            await setState({
+              status: 'Syncing session',
+              qr: null,
+              qrGeneratedAt: null,
+              lastError: null,
+            });
+            rt.reconnectTimer = setTimeout(() => {
+              if (rt.generation === myGen) {
+                spawn().catch((err) => logBridgeError('WhatsApp reconnect error', err));
+              }
+            }, 3000);
+            rt.reconnectTimer.unref?.();
+            return;
+          }
+
+          await setState({
+            status: 'Connection failed',
+            qr: null,
+            qrGeneratedAt: null,
+            account: null,
+            lastError: msg || 'WhatsApp connection closed before pairing completed.',
+          });
+          finishAll({ status: 'Connection failed', qr: null, lastError: rt.lastError });
+        }
+      });
+    };
+
+    spawn().catch(async (err) => {
+      if (rt.generation !== myGen) return;
+      logBridgeError('WhatsApp connect error', err);
+      await setState({
+        status: 'Connection failed',
+        qr: null,
+        qrGeneratedAt: null,
+        account: null,
+        lastError: String(err?.message || err || 'Unable to start WhatsApp session.'),
+      });
+      finishAll({ status: 'Connection failed', qr: null, lastError: rt.lastError });
+    });
+
+    return { firstEventPromise, pairingPromise };
+  }
+
+  async function connectAndWait({ forceRestart = false } = {}) {
+    if (!forceRestart && rt.sock && ['Starting', 'Scan QR', 'Syncing session', 'Connected'].includes(rt.status)) {
+      return {
+        status: rt.status,
+        qr: rt.qr,
+        qrGeneratedAt: rt.qrGeneratedAt,
+        account: rt.account,
+        lastError: rt.lastError,
+        pairingPromise: null,
+      };
+    }
+
+    const wasConnected = rt.status === 'Connected';
+    closeCurrentSocket();
+    if (forceRestart && !wasConnected) {
+      await clearAuthState();
+    } else if (forceRestart && wasConnected) {
+      await clearAuthState();
+    }
+
+    await setState({
+      status: 'Starting',
+      qr: null,
+      qrGeneratedAt: null,
+      account: null,
+      lastError: null,
+    });
+
+    const { firstEventPromise, pairingPromise } = startSocketSession({
+      waitForQrMs: 15000,
+      pairingTimeoutMs: isVercel ? 120000 : 0,
+    });
+
+    const first = await firstEventPromise;
+    return { ...first, pairingPromise };
+  }
+
+  function connect(opts = {}) {
+    connectAndWait(opts).catch((err) => logBridgeError('WhatsApp connect error', err));
+    return rt.status;
+  }
+
+  async function ensureConnected(timeoutMs = 15000) {
+    if (rt.sock && rt.status === 'Connected') return rt.sock;
+    const meta = await getPersistedSessionMeta();
+    if (!meta.registered) return null;
+
+    const myGen = ++rt.generation;
+    const baileys = await getBaileys();
+    const makeWASocket = baileys.default || baileys.makeWASocket;
+    const { DisconnectReason, Browsers } = baileys;
+    const [{ state, saveCreds }, version] = await Promise.all([
+      loadAuthState(),
+      resolveWaVersion(baileys),
+    ]);
+    if (!state.creds?.registered || rt.generation !== myGen) return null;
+
+    closeCurrentSocket();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (sockVal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(sockVal);
+      };
+      const timer = setTimeout(() => {
+        closeCurrentSocket();
+        done(null);
+      }, timeoutMs);
+      timer.unref?.();
+
+      const sock = makeWASocket({
+        version,
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        browser: Browsers.ubuntu('Chrome'),
+        syncFullHistory: false,
+        markOnlineOnConnect: false,
+        connectTimeoutMs: 15000,
+      });
+      rt.sock = sock;
+      sock.ev.on('creds.update', saveCreds);
+
+      sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+        if (rt.generation !== myGen || rt.sock !== sock) return;
+        if (connection === 'open') {
+          await saveCreds();
+          const account = accountFromUser(sock.user || state.creds?.me);
+          await setState({
+            status: 'Connected',
+            qr: null,
+            qrGeneratedAt: null,
+            lastError: null,
+            account,
+          });
+          done(sock);
+        } else if (connection === 'close') {
+          const code = lastDisconnect?.error?.output?.statusCode;
+          if (code === DisconnectReason.loggedOut) {
+            closeCurrentSocket();
+            await clearAuthState();
+            await setState({
+              status: 'Authentication failed',
+              qr: null,
+              qrGeneratedAt: null,
+              account: null,
+              lastError: 'WhatsApp session logged out. Scan a new QR code to link again.',
+            });
+          } else {
+            closeCurrentSocket();
+          }
+          done(null);
+        }
+      });
+    });
   }
 
   async function processQueue() {
-    if (busy) {
-      rerun = true;
-      return;
+    if (rt.busy) {
+      rt.rerun = true;
+      return { sent: 0, review: 0 };
     }
-    if (status !== 'Connected' || !client) return;
-    busy = true;
+    rt.busy = true;
+    let sent = 0;
+    let review = 0;
+    let openedForFlush = false;
+
     try {
       const { jobs, messages } = await getCollections();
+      const today = day();
+      const initialDue = await messages
+        .find({ status: 'pending', due: { $lte: today } })
+        .sort({ createdAt: 1, due: 1 })
+        .toArray();
+
+      if (!initialDue.length) return { sent: 0, review: 0 };
+
+      let sock = rt.sock && rt.status === 'Connected' ? rt.sock : null;
+      if (!sock) {
+        const meta = await getPersistedSessionMeta();
+        if (!meta.registered) return { sent: 0, review: 0 };
+        sock = await ensureConnected(15000);
+        if (!sock) return { sent: 0, review: 0 };
+        openedForFlush = isVercel;
+      }
+
       do {
-        rerun = false;
-        const today = day();
+        rt.rerun = false;
+        const todayStr = day();
         const dueMessages = await messages
-          .find({ status: 'pending', due: { $lte: today } })
+          .find({ status: 'pending', due: { $lte: todayStr } })
           .sort({ createdAt: 1, due: 1 })
           .toArray();
 
         for (const m of dueMessages) {
-          if (status !== 'Connected' || !client) break;
           const job = await jobs.findOne({ id: m.jobId });
           if (!job) {
             await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
@@ -140,12 +804,20 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
           if (!claim.modifiedCount) continue;
 
           try {
-            if (status !== 'Connected' || !client) {
+            if (!rt.sock || rt.status !== 'Connected') {
               throw Object.assign(new Error('WhatsApp disconnected'), { transient: true });
             }
-            const id = await client.getNumberId(m.phone);
-            if (!id) throw new Error('Number not registered on WhatsApp');
-            await client.sendMessage(id._serialized, m.text);
+            const digits = String(m.phone || '').replace(/\D/g, '');
+            if (!/^[1-9]\d{6,14}$/.test(digits)) {
+              throw new Error('Invalid WhatsApp mobile number');
+            }
+            const lookup = await sock.onWhatsApp(`${digits}@s.whatsapp.net`).catch(() => null);
+            const firstMatch = Array.isArray(lookup) ? lookup[0] : null;
+            if (firstMatch && firstMatch.exists === false) {
+              throw new Error('Number not registered on WhatsApp');
+            }
+            const targetJid = firstMatch?.jid || `${digits}@s.whatsapp.net`;
+            await sock.sendMessage(targetJid, { text: m.text });
             await messages.updateOne(
               { id: m.id },
               {
@@ -153,14 +825,15 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
                 $unset: { error: '' },
               }
             );
+            sent += 1;
             await sleep(400);
           } catch (e) {
             const msg = String(e?.message || e);
             if (
               e?.transient ||
-              status !== 'Connected' ||
-              !client ||
-              /session closed|target closed|protocol error|execution context|not ready|disconnected|econnreset/i.test(msg)
+              !rt.sock ||
+              rt.status !== 'Connected' ||
+              /connection closed|timed out|not open|disconnected|econnreset/i.test(msg)
             ) {
               await messages.updateOne(
                 { id: m.id },
@@ -172,191 +845,48 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
               { id: m.id },
               { $set: { status: 'review', error: msg } }
             );
+            review += 1;
           }
         }
-      } while (rerun && status === 'Connected' && client);
+      } while (rt.rerun && rt.sock && rt.status === 'Connected');
+
+      if (openedForFlush) {
+        await sleep(1000);
+        await rt.authWriteChain.catch(() => {});
+        closeCurrentSocket();
+      }
     } catch (err) {
-      console.error('Queue processing error:', err.message);
+      logBridgeError('Queue processing error', err);
     } finally {
-      busy = false;
+      rt.busy = false;
     }
-  }
-
-  function clearSavedSessionDir() {
-    try {
-      if (fs.existsSync(AUTH_SESSION_DIR)) {
-        fs.rmSync(AUTH_SESSION_DIR, { recursive: true, force: true });
-      }
-    } catch (err) {
-      console.error('Could not clear WhatsApp auth folder:', err.message);
-    }
-  }
-
-  function connect({ forceRestart = false } = {}) {
-    if (
-      !forceRestart &&
-      client &&
-      ['Starting', 'Scan QR', 'Syncing session', 'Connected'].includes(status)
-    ) {
-      return status;
-    }
-    const prevClient = client;
-    const wasConnected = status === 'Connected';
-    client = null;
-    const destroyPrev = prevClient
-      ? Promise.race([prevClient.destroy().catch(() => {}), sleep(8000)])
-      : Promise.resolve();
-    setState({
-      status: 'Starting',
-      qr: null,
-      account: null,
-      lastError: null,
-    });
-
-    const clientOpts = {
-      authStrategy: new LocalAuth(),
-      puppeteer: {
-        headless: true,
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-          '--disable-gpu',
-        ],
-      },
-    };
-    const c = new Client(clientOpts);
-    client = c;
-
-    c.on('qr', async (value) => {
-      if (client === c) {
-        try {
-          const qrDataUrl = await QR.toDataURL(value, {
-            margin: 1,
-            width: 280,
-            color: { dark: '#0b162c', light: '#ffffff' },
-          });
-          setState({
-            status: 'Scan QR',
-            qr: qrDataUrl,
-            lastError: null,
-          });
-        } catch (err) {
-          logBridgeError('QR generation error', err);
-        }
-      }
-    });
-
-    c.on('loading_screen', () => {
-      if (client === c && status !== 'Connected') {
-        setState({
-          status: 'Syncing session',
-          qr: null,
-        });
-      }
-    });
-
-    c.on('authenticated', () => {
-      if (client === c) {
-        setState({
-          status: 'Syncing session',
-          qr: null,
-          lastError: null,
-        });
-      }
-    });
-
-    c.on('ready', () => {
-      if (client === c) {
-        setState({
-          status: 'Connected',
-          qr: null,
-          lastError: null,
-          account: {
-            name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
-            phone: getWhatsAppPhone(c.info),
-          },
-        });
-        processQueue();
-      }
-    });
-
-    c.on('auth_failure', (msg) => {
-      if (client === c) {
-        setState({
-          status: 'Authentication failed',
-          lastError: String(msg || 'WhatsApp session rejected. Please scan a new QR code.'),
-          qr: null,
-          account: null,
-        });
-        client = null;
-        c.destroy()
-          .catch(() => {})
-          .finally(() => clearSavedSessionDir());
-      }
-    });
-
-    c.on('disconnected', (reason) => {
-      if (client === c) {
-        const loggedOut = String(reason || '').toUpperCase() === 'LOGOUT';
-        setState({
-          status: 'Disconnected',
-          lastError: loggedOut ? null : reason ? `Disconnected (${reason})` : null,
-          qr: null,
-          account: null,
-        });
-        client = null;
-        c.destroy()
-          .catch(() => {})
-          .finally(() => {
-            if (loggedOut) clearSavedSessionDir();
-          });
-      }
-    });
-
-    destroyPrev
-      .then(() => {
-        if (client !== c) return null;
-        if (forceRestart && !wasConnected) {
-          clearSavedSessionDir();
-        }
-        return c.initialize();
-      })
-      .catch((err) => {
-        if (client === c) {
-          setState({
-            status: 'Connection failed',
-            lastError: String(err?.message || err || 'Unable to initialize WhatsApp Web browser session.'),
-            qr: null,
-            account: null,
-          });
-          client = null;
-          c.destroy().catch(() => {});
-        }
-      });
-
-    return status;
+    return { sent, review };
   }
 
   async function disconnect() {
-    const c = client;
-    const wasConnected = status === 'Connected';
-    client = null;
-    setState({
+    rt.generation += 1;
+    const s = rt.sock;
+    const wasConnected = rt.status === 'Connected';
+    rt.sock = null;
+    if (s) {
+      try {
+        s.ev.removeAllListeners();
+      } catch {}
+      if (wasConnected) {
+        await Promise.race([Promise.resolve(s.logout()).catch(() => {}), sleep(5000)]);
+      }
+      try {
+        s.end(undefined);
+      } catch {}
+    }
+    await clearAuthState();
+    await setState({
       status: 'Disconnected',
       qr: null,
+      qrGeneratedAt: null,
       account: null,
       lastError: null,
     });
-    if (c) {
-      const withTimeout = (p, ms = 8000) =>
-        Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
-      if (wasConnected) {
-        await withTimeout(c.logout());
-      }
-      await withTimeout(c.destroy());
-    }
-    clearSavedSessionDir();
   }
 
   async function init() {
@@ -367,21 +897,39 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       logBridgeError('Could not recover sending messages on boot', err);
     }
 
-    await publishState();
-    if (!syncTimer) {
-      syncTimer = setInterval(pollRemoteCommand, 2000);
-      syncTimer.unref?.();
+    const meta = await getPersistedSessionMeta();
+    if (meta.registered) {
+      await setState({
+        status: 'Syncing session',
+        qr: null,
+        qrGeneratedAt: null,
+        account: meta.account,
+        lastError: null,
+      });
+      startSocketSession({ waitForQrMs: 10000, pairingTimeoutMs: 0 });
+    } else {
+      await publishState();
     }
 
-    if (fs.existsSync(AUTH_SESSION_DIR)) {
-      connect();
+    if (!rt.queueTimer) {
+      rt.queueTimer = setInterval(() => {
+        processQueue().catch(() => {});
+      }, 15000);
     }
-    setInterval(processQueue, 15000);
   }
 
   return {
-    getState: () => ({ status, qr, account, lastError, workerOnline: true }),
+    getState: () => ({
+      status: rt.status,
+      qr: rt.qr,
+      qrGeneratedAt: rt.qrGeneratedAt,
+      account: rt.account,
+      lastError: rt.lastError,
+      workerOnline: true,
+    }),
+    getRemoteState,
     connect,
+    connectAndWait,
     disconnect,
     processQueue,
     init,

@@ -4,6 +4,12 @@ const session = require('express-session');
 const path = require('path');
 const crypto = require('crypto');
 const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections, getSetting, setSetting } = require('./db');
+const { createWhatsAppManager } = require('./whatsapp-local');
+
+let waitUntil = () => {};
+try {
+  ({ waitUntil } = require('@vercel/functions'));
+} catch {}
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
@@ -161,45 +167,28 @@ if (hasMongoUri()) {
 
 app.use(session(sessionConfig));
 
-const WA_BRIDGE_STALE_MS = 20000;
-
 async function getRemoteWaState() {
-  if (!hasMongoUri()) {
-    return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
-  }
-  try {
-    const db = await getDb();
-    const doc = await db.collection('wa_bridge').findOne({ _id: 'state' });
-    const updatedMs = doc?.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
-    const workerOnline = Boolean(doc && Number.isFinite(updatedMs) && Date.now() - updatedMs < WA_BRIDGE_STALE_MS);
-    if (!workerOnline) {
-      return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
-    }
-    return {
-      status: doc.status || 'Disconnected',
-      qr: doc.qr || null,
-      account: doc.account || null,
-      lastError: doc.lastError || null,
-      workerOnline: true,
-    };
-  } catch (err) {
-    console.error('Read remote WhatsApp state error:', formatMongoError(err));
-    return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
-  }
+  return wa.getRemoteState();
 }
 
-let wa = {
-  getState: () => ({ status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false }),
-  connect: () => 'Worker offline',
-  disconnect: async () => {},
-  processQueue: async () => {},
-  init: async () => {},
-};
+const wa = createWhatsAppManager({
+  getCollections,
+  getDb,
+  hasMongoUri,
+  getSetting,
+  setSetting,
+  day,
+  isVercel: IS_VERCEL,
+});
 
-if (!IS_VERCEL) {
-  const localModule = './whatsapp-local';
-  const { createWhatsAppManager } = require(localModule);
-  wa = createWhatsAppManager({ getCollections, getDb, hasMongoUri, day });
+function triggerQueueProcessing() {
+  const task = wa.processQueue().catch((err) => {
+    console.error('WhatsApp queue trigger error:', err?.message || err);
+  });
+  if (IS_VERCEL) {
+    waitUntil(task);
+  }
+  return task;
 }
 
 const ONE_TIME_SERVICE = 'DentingPainting';
@@ -459,6 +448,7 @@ app.get('/api', (req, res) => {
         'GET /api/state',
         'POST /api/connect',
         'POST /api/disconnect',
+        'POST /api/whatsapp/flush',
         'POST /api/jobs',
         'POST /api/jobs/:id/update',
         'POST /api/jobs/:id/delete',
@@ -576,7 +566,7 @@ app.post('/api/login', async (req, res) => {
         console.error('Session save error:', reason);
         return res.status(500).json({ error: reason });
       }
-      if (wa.getState().status === 'Connected') wa.processQueue();
+      if (wa.getState().status === 'Connected' || IS_VERCEL) triggerQueueProcessing();
       res.json({ ok: true });
     });
   });
@@ -670,74 +660,43 @@ app.get('/api/state', async (req, res) => {
 });
 
 app.post('/api/connect', async (req, res) => {
-  if (IS_VERCEL) {
-    if (!requireDbConfig(res)) return;
-    const remote = await getRemoteWaState();
-    if (!remote.workerOnline) {
-      return res.status(400).json({
-        error: 'WhatsApp worker is offline. Run "npm start" or "npm run worker" on your studio PC (or Node host), then tap Link here.',
-      });
+  if (!requireDbConfig(res)) return;
+  try {
+    const result = await wa.connectAndWait({ forceRestart: true });
+    if (IS_VERCEL && result.pairingPromise) {
+      waitUntil(result.pairingPromise);
     }
-    try {
-      const db = await getDb();
-      const col = db.collection('wa_bridge');
-      await col.updateOne(
-        { _id: 'command' },
-        {
-          $set: { action: 'connect', requestedAt: new Date() },
-          $unset: { phoneNumber: '' },
-        },
-        { upsert: true }
-      );
-      await col.updateOne(
-        { _id: 'state' },
-        {
-          $set: { status: 'Starting', qr: null, lastError: null, updatedAt: new Date() },
-          $unset: { pairingCode: '' },
-        },
-        { upsert: true }
-      );
-      return res.json({ status: 'Starting' });
-    } catch (err) {
-      console.error('Remote connect error:', err.message);
-      return res.status(500).json({ error: 'Unable to send WhatsApp connect command.' });
-    }
+    res.json({
+      status: result.status,
+      qr: result.qr || null,
+      qrGeneratedAt: result.qrGeneratedAt || null,
+    });
+  } catch (err) {
+    const msg = String(err?.message || 'Unable to start WhatsApp pairing session.');
+    console.error('WhatsApp connect error:', msg);
+    res.status(500).json({ error: msg });
   }
-
-  res.json({ status: wa.connect({ forceRestart: true }) });
 });
 
 app.post('/api/disconnect', async (req, res) => {
-  if (IS_VERCEL) {
-    if (!requireDbConfig(res)) return;
-    try {
-      const db = await getDb();
-      const col = db.collection('wa_bridge');
-      await col.updateOne(
-        { _id: 'command' },
-        { $set: { action: 'disconnect', requestedAt: new Date() } },
-        { upsert: true }
-      );
-      await col.updateOne(
-        { _id: 'state' },
-        {
-          $set: { status: 'Disconnected', qr: null, account: null, lastError: null, updatedAt: new Date() },
-          $unset: { pairingCode: '' },
-        },
-        { upsert: true }
-      );
-      return res.json({ ok: true });
-    } catch (err) {
-      console.error('Remote disconnect error:', err.message);
-      return res.status(500).json({ error: 'Unable to disconnect WhatsApp session.' });
-    }
-  }
+  if (!requireDbConfig(res)) return;
   try {
     await wa.disconnect();
     res.json({ ok: true });
   } catch (err) {
     console.error('WhatsApp disconnect error:', err.message);
     res.status(500).json({ error: 'Unable to disconnect WhatsApp session.' });
+  }
+});
+
+app.post('/api/whatsapp/flush', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  try {
+    const result = await wa.processQueue();
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('WhatsApp flush error:', err.message);
+    res.status(500).json({ error: 'Unable to process WhatsApp message queue.' });
   }
 });
 
@@ -930,7 +889,7 @@ app.post('/api/jobs', async (req, res) => {
     const { jobs, messages } = await getCollections();
     await jobs.insertOne({ ...job });
     await messages.insertMany(msgDocs.map((m) => ({ ...m })));
-    wa.processQueue();
+    triggerQueueProcessing();
     res.json(job);
   } catch (err) {
     console.error('Create job error:', err.message);
@@ -1069,7 +1028,7 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
       }
     }
 
-    wa.processQueue();
+    triggerQueueProcessing();
     res.json({ ok: true });
   } catch (err) {
     console.error('Update job error:', err.message);
@@ -1092,7 +1051,7 @@ app.post('/api/jobs/:id/delete', validateSafeId, async (req, res) => {
 
     const deleted = await jobs.deleteOne({ id: req.params.id });
     if (!deleted.deletedCount) return res.sendStatus(404);
-    wa.processQueue();
+    triggerQueueProcessing();
     res.json({ ok: true });
   } catch (err) {
     console.error('Delete job error:', err.message);
@@ -1127,7 +1086,7 @@ app.post('/api/jobs/:id/optin', validateSafeId, async (req, res) => {
       { jobId: req.params.id, status: 'cancelled' },
       { $set: { status: 'pending' }, $unset: { error: '' } }
     );
-    wa.processQueue();
+    triggerQueueProcessing();
     res.json({ ok: true });
   } catch (err) {
     console.error('Opt-in error:', err.message);
@@ -1243,7 +1202,7 @@ app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
       { $set: { status: 'pending' }, $unset: { error: '' } }
     );
     if (!upd.matchedCount) return res.sendStatus(400);
-    wa.processQueue();
+    triggerQueueProcessing();
     res.json({ ok: true });
   } catch (err) {
     console.error('Retry message error:', err.message);
@@ -1332,4 +1291,5 @@ if (require.main === module) {
   });
 }
 
+app.wa = wa;
 module.exports = app;

@@ -1,5 +1,5 @@
 require('dotenv').config();
-const { hasMongoUri, getDb, getCollections } = require('./db');
+const { hasMongoUri, getDb, getCollections, getSetting, setSetting } = require('./db');
 const { createWhatsAppManager } = require('./whatsapp-local');
 
 function day() {
@@ -16,7 +16,7 @@ if (!hasMongoUri()) {
   process.exit(1);
 }
 
-const wa = createWhatsAppManager({ getCollections, getDb, hasMongoUri, day });
+const wa = createWhatsAppManager({ getCollections, getDb, hasMongoUri, getSetting, setSetting, day, isVercel: false });
 wa.init().then(() => {
   console.log('KPCustom WhatsApp worker running and synced with MongoDB Atlas.');
 });
