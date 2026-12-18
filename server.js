@@ -662,6 +662,12 @@ app.get('/api/state', async (req, res) => {
 app.post('/api/connect', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
+    const current = IS_VERCEL ? await getRemoteWaState() : wa.getState();
+    if (current.status === 'Connected') {
+      return res.status(400).json({
+        error: 'WhatsApp is already connected. Disconnect WhatsApp first to link another number.',
+      });
+    }
     const result = await wa.connectAndWait({ forceRestart: true });
     if (IS_VERCEL && result.pairingPromise) {
       waitUntil(result.pairingPromise);

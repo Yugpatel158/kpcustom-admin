@@ -3,6 +3,7 @@ const pino = require('pino');
 
 const DEFAULT_WA_VERSION = [2, 3000, 1027934701];
 const PAIRING_FRESH_MS = 130000;
+const SOCKET_LOCK_TTL_MS = 45000;
 
 let baileysPromise = null;
 function getBaileys() {
@@ -65,6 +66,7 @@ function createWhatsAppManager({
       queueTimer: null,
       reconnectTimer: null,
       authWriteChain: Promise.resolve(),
+      instanceId: `${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
     };
   }
   const rt = globalThis.__kpWaRuntime;
@@ -85,6 +87,39 @@ function createWhatsAppManager({
   function queueAuthWrite(fn) {
     rt.authWriteChain = rt.authWriteChain.then(fn, fn);
     return rt.authWriteChain;
+  }
+
+  async function acquireSocketLock(ttlMs = SOCKET_LOCK_TTL_MS) {
+    if (!isVercel || !hasMongoUri || !hasMongoUri() || !getDb) return true;
+    try {
+      const db = await getDb();
+      const now = new Date();
+      const expiresAt = new Date(Date.now() + ttlMs);
+      const res = await db
+        .collection('wa_bridge')
+        .findOneAndUpdate(
+          {
+            _id: 'socket_lock',
+            $or: [{ expiresAt: { $lte: now } }, { owner: rt.instanceId }],
+          },
+          {
+            $set: { owner: rt.instanceId, acquiredAt: now, expiresAt },
+          },
+          { upsert: true, returnDocument: 'after' }
+        )
+        .catch(() => null);
+      return Boolean(res && res.owner === rt.instanceId);
+    } catch {
+      return false;
+    }
+  }
+
+  async function releaseSocketLock() {
+    if (!isVercel || !hasMongoUri || !hasMongoUri() || !getDb) return;
+    try {
+      const db = await getDb();
+      await db.collection('wa_bridge').deleteOne({ _id: 'socket_lock', owner: rt.instanceId });
+    } catch {}
   }
 
   async function publishState() {
@@ -478,7 +513,8 @@ function createWhatsAppManager({
       Number.isFinite(pairingTimeoutMs) && pairingTimeoutMs > 0
         ? setTimeout(async () => {
             if (rt.generation !== myGen) return;
-            if (rt.status !== 'Connected') {
+            const meta = await getPersistedSessionMeta();
+            if (rt.status !== 'Connected' && !meta.registered) {
               closeCurrentSocket();
               await setState({
                 status: 'Disconnected',
@@ -578,6 +614,13 @@ function createWhatsAppManager({
 
         if (connection === 'open') {
           await saveCreds();
+          if (isVercel) {
+            // Give Baileys a brief window after handshake so initial key sync & profile name settle.
+            await sleep(2000);
+            await saveCreds();
+            await rt.authWriteChain.catch(() => {});
+          }
+          if (rt.generation !== myGen || rt.sock !== sock) return;
           const account = accountFromUser(sock.user, state.creds?.me);
           await setState({
             status: 'Connected',
@@ -586,6 +629,10 @@ function createWhatsAppManager({
             lastError: null,
             account,
           });
+          if (isVercel) {
+            // Close the pairing socket on serverless so it doesn't freeze open and collide with future sends.
+            closeCurrentSocket();
+          }
           finishAll({ status: 'Connected', qr: null, qrGeneratedAt: null, account, lastError: null });
           if (onReady) onReady();
           processQueue().catch(() => {});
@@ -610,41 +657,56 @@ function createWhatsAppManager({
             closeCurrentSocket();
             await clearAuthState();
             await setState({
-              status: 'Authentication failed',
+              status: 'Disconnected',
               qr: null,
               qrGeneratedAt: null,
               account: null,
-              lastError: 'WhatsApp session logged out. Scan a new QR code to link again.',
+              lastError: 'WhatsApp was logged out from your phone. Scan a QR code to link again.',
             });
-            finishAll({ status: 'Authentication failed', qr: null, lastError: rt.lastError });
+            finishAll({ status: 'Disconnected', qr: null, lastError: rt.lastError });
             return;
           }
 
           closeCurrentSocket();
-          if (!isVercel && state.creds?.registered) {
-            await setState({
-              status: 'Syncing session',
-              qr: null,
-              qrGeneratedAt: null,
-              lastError: null,
-            });
-            rt.reconnectTimer = setTimeout(() => {
-              if (rt.generation === myGen) {
-                spawn().catch((err) => logBridgeError('WhatsApp reconnect error', err));
-              }
-            }, 3000);
-            rt.reconnectTimer.unref?.();
+          if (state.creds?.registered) {
+            if (!isVercel) {
+              await setState({
+                status: 'Syncing session',
+                qr: null,
+                qrGeneratedAt: null,
+                lastError: null,
+              });
+              rt.reconnectTimer = setTimeout(() => {
+                if (rt.generation === myGen) {
+                  spawn().catch((err) => logBridgeError('WhatsApp reconnect error', err));
+                }
+              }, 3000);
+              rt.reconnectTimer.unref?.();
+            } else {
+              const account = accountFromUser(sock.user, state.creds?.me) || rt.account;
+              await setState({
+                status: 'Connected',
+                qr: null,
+                qrGeneratedAt: null,
+                lastError: null,
+                account,
+              });
+              finishAll({ status: 'Connected', qr: null, qrGeneratedAt: null, account, lastError: null });
+            }
             return;
           }
 
+          const expiredQr = /qr refs attempts ended/i.test(msg);
           await setState({
-            status: 'Connection failed',
+            status: 'Disconnected',
             qr: null,
             qrGeneratedAt: null,
             account: null,
-            lastError: msg || 'WhatsApp connection closed before pairing completed.',
+            lastError: expiredQr
+              ? 'QR code expired before scanning. Click Link WhatsApp via QR to try again.'
+              : msg || 'WhatsApp connection closed before pairing completed. Try linking again.',
           });
-          finishAll({ status: 'Connection failed', qr: null, lastError: rt.lastError });
+          finishAll({ status: 'Disconnected', qr: null, lastError: rt.lastError });
         }
       });
     };
@@ -737,60 +799,70 @@ function createWhatsAppManager({
       }, timeoutMs);
       timer.unref?.();
 
-      const sock = makeWASocket({
-        version,
-        auth: state,
-        logger: pino({ level: 'silent' }),
-        browser: Browsers.ubuntu('Chrome'),
-        syncFullHistory: false,
-        markOnlineOnConnect: false,
-        connectTimeoutMs: 15000,
-      });
-      rt.sock = sock;
-      sock.ev.on('creds.update', async () => {
-        await saveCreds();
-        if (rt.generation !== myGen || rt.sock !== sock) return;
-        const latestAccount = accountFromUser(sock.user, state.creds?.me);
-        if (
-          rt.status === 'Connected' &&
-          latestAccount &&
-          (latestAccount.name !== rt.account?.name || latestAccount.phone !== rt.account?.phone)
-        ) {
-          await setState({ account: latestAccount });
-        }
-      });
-
-      sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
-        if (rt.generation !== myGen || rt.sock !== sock) return;
-        if (connection === 'open') {
+      const openSock = () => {
+        if (settled || rt.generation !== myGen) return;
+        closeCurrentSocket();
+        const sock = makeWASocket({
+          version,
+          auth: state,
+          logger: pino({ level: 'silent' }),
+          browser: Browsers.ubuntu('Chrome'),
+          syncFullHistory: false,
+          markOnlineOnConnect: false,
+          connectTimeoutMs: 15000,
+        });
+        rt.sock = sock;
+        sock.ev.on('creds.update', async () => {
           await saveCreds();
-          const account = accountFromUser(sock.user || state.creds?.me);
-          await setState({
-            status: 'Connected',
-            qr: null,
-            qrGeneratedAt: null,
-            lastError: null,
-            account,
-          });
-          done(sock);
-        } else if (connection === 'close') {
-          const code = lastDisconnect?.error?.output?.statusCode;
-          if (code === DisconnectReason.loggedOut) {
-            closeCurrentSocket();
-            await clearAuthState();
+          if (rt.generation !== myGen || rt.sock !== sock) return;
+          const latestAccount = accountFromUser(sock.user, state.creds?.me);
+          if (
+            rt.status === 'Connected' &&
+            latestAccount &&
+            (latestAccount.name !== rt.account?.name || latestAccount.phone !== rt.account?.phone)
+          ) {
+            await setState({ account: latestAccount });
+          }
+        });
+
+        sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+          if (rt.generation !== myGen || rt.sock !== sock) return;
+          if (connection === 'open') {
+            await saveCreds();
+            const account = accountFromUser(sock.user, state.creds?.me);
             await setState({
-              status: 'Authentication failed',
+              status: 'Connected',
               qr: null,
               qrGeneratedAt: null,
-              account: null,
-              lastError: 'WhatsApp session logged out. Scan a new QR code to link again.',
+              lastError: null,
+              account,
             });
-          } else {
-            closeCurrentSocket();
+            done(sock);
+          } else if (connection === 'close') {
+            const code = lastDisconnect?.error?.output?.statusCode;
+            if (code === DisconnectReason.restartRequired && !settled) {
+              openSock();
+              return;
+            }
+            if (code === DisconnectReason.loggedOut) {
+              closeCurrentSocket();
+              await clearAuthState();
+              await setState({
+                status: 'Disconnected',
+                qr: null,
+                qrGeneratedAt: null,
+                account: null,
+                lastError: 'WhatsApp was logged out from your phone. Scan a QR code to link again.',
+              });
+            } else {
+              closeCurrentSocket();
+            }
+            done(null);
           }
-          done(null);
-        }
-      });
+        });
+      };
+
+      openSock();
     });
   }
 
@@ -803,6 +875,7 @@ function createWhatsAppManager({
     let sent = 0;
     let review = 0;
     let openedForFlush = false;
+    let hasLock = false;
 
     try {
       const { jobs, messages } = await getCollections();
@@ -816,8 +889,14 @@ function createWhatsAppManager({
 
       let sock = rt.sock && rt.status === 'Connected' ? rt.sock : null;
       if (!sock) {
+        const remote = await getRemoteState();
+        if (['Starting', 'Scan QR', 'Syncing session'].includes(remote.status)) {
+          return { sent: 0, review: 0 };
+        }
         const meta = await getPersistedSessionMeta();
         if (!meta.registered) return { sent: 0, review: 0 };
+        hasLock = await acquireSocketLock();
+        if (!hasLock) return { sent: 0, review: 0 };
         sock = await ensureConnected(15000);
         if (!sock) return { sent: 0, review: 0 };
         openedForFlush = isVercel;
@@ -893,13 +972,14 @@ function createWhatsAppManager({
       } while (rt.rerun && rt.sock && rt.status === 'Connected');
 
       if (openedForFlush) {
-        await sleep(1000);
+        await sleep(1500);
         await rt.authWriteChain.catch(() => {});
         closeCurrentSocket();
       }
     } catch (err) {
       logBridgeError('Queue processing error', err);
     } finally {
+      if (hasLock) await releaseSocketLock();
       rt.busy = false;
     }
     return { sent, review };
@@ -921,6 +1001,7 @@ function createWhatsAppManager({
         s.end(undefined);
       } catch {}
     }
+    await releaseSocketLock();
     await clearAuthState();
     await setState({
       status: 'Disconnected',
