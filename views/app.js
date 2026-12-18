@@ -1561,6 +1561,22 @@ async function refresh(forceRender = false) {
   if ($('appShell')) $('appShell').hidden = false;
   applyAdvisorUI();
   render(forceRender);
+
+  if (state?.status === 'Connected' && Date.now() - lastAutoFlushAt >= 20000) {
+    const today = todayIST();
+    const consentByJob = new Map((state.jobs || []).map((j) => [j.id, Boolean(j.consent)]));
+    const hasDue = (state.messages || []).some(
+      (m) => m.status === 'pending' && String(m.due || '') <= today && consentByJob.get(m.jobId)
+    );
+    if (hasDue) {
+      lastAutoFlushAt = Date.now();
+      api('whatsapp/flush', {})
+        .then((res) => {
+          if (res?.sent || res?.review) refresh(true);
+        })
+        .catch(() => {});
+    }
+  }
 }
 
 /* =========================================================
@@ -2051,9 +2067,94 @@ if ($('jobs')) {
   });
 }
 
+let waPairSource = null;
+let lastAutoFlushAt = 0;
+
+function closeWaPairStream() {
+  if (waPairSource) {
+    try {
+      waPairSource.close();
+    } catch {}
+    waPairSource = null;
+  }
+}
+
 if ($('connect')) {
   $('connect').addEventListener('click', async () => {
     $('connect').disabled = true;
+    closeWaPairStream();
+
+    if (typeof EventSource === 'function') {
+      if (state) {
+        state.status = 'Starting';
+        state.qr = null;
+        state.lastError = null;
+        renderWhatsAppPage();
+      }
+      setNotice('Connecting to WhatsApp gateway to generate QR...', 'info');
+
+      const es = new EventSource('/api/whatsapp/pair');
+      waPairSource = es;
+
+      const parsePayload = (ev) => {
+        try {
+          return JSON.parse(ev.data || '{}');
+        } catch {
+          return {};
+        }
+      };
+
+      es.addEventListener('status', (ev) => {
+        const d = parsePayload(ev);
+        if (state && d.status) {
+          state.status = d.status;
+          if (d.status !== 'Scan QR') state.qr = null;
+          renderWhatsAppPage();
+        }
+      });
+
+      es.addEventListener('qr', (ev) => {
+        const d = parsePayload(ev);
+        if (state) {
+          state.status = 'Scan QR';
+          state.qr = d.qr || null;
+          state.qrGeneratedAt = d.qrGeneratedAt || Date.now();
+          state.lastError = null;
+          renderWhatsAppPage();
+        }
+        setNotice('QR ready. Open WhatsApp → Linked Devices → Link a Device and scan.', 'info');
+      });
+
+      es.addEventListener('connected', async (ev) => {
+        const d = parsePayload(ev);
+        closeWaPairStream();
+        if (state) {
+          state.status = 'Connected';
+          state.qr = null;
+          state.account = d.account || state.account;
+          state.lastError = null;
+          renderWhatsAppPage();
+        }
+        setNotice('WhatsApp linked and connected.', 'success');
+        await refresh(true);
+      });
+
+      es.addEventListener('pair_error', async (ev) => {
+        if (waPairSource !== es) return;
+        const d = parsePayload(ev);
+        closeWaPairStream();
+        setNotice(d.error || 'WhatsApp pairing failed. Click Link WhatsApp via QR to try again.', 'error');
+        await refresh(true);
+      });
+
+      es.onerror = async () => {
+        if (waPairSource !== es) return;
+        closeWaPairStream();
+        await refresh(true);
+      };
+      return;
+    }
+
     try {
       await action(async () => {
         const res = await api('connect', {});
@@ -2081,6 +2182,7 @@ if ($('disconnect')) {
       });
       if (!ok) return;
     }
+    closeWaPairStream();
     await action(() => api('disconnect', {}), 'WhatsApp session disconnected.');
   });
 }

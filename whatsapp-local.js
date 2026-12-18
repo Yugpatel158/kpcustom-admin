@@ -1,7 +1,7 @@
 const QR = require('qrcode');
 const pino = require('pino');
 
-const DEFAULT_WA_VERSION = [2, 3000, 1027934701];
+const DEFAULT_WA_VERSION = [2, 3000, 1058448691];
 const PAIRING_FRESH_MS = 130000;
 const SOCKET_LOCK_TTL_MS = 45000;
 
@@ -476,7 +476,15 @@ function createWhatsAppManager({
     waitForQrMs = 15000,
     pairingTimeoutMs = 120000,
     onReady,
+    onUpdate,
   } = {}) {
+    const emitUpdate = (event, payload) => {
+      if (typeof onUpdate === 'function') {
+        try {
+          onUpdate(event, payload);
+        } catch {}
+      }
+    };
     const myGen = ++rt.generation;
     let firstEventResolved = false;
     let resolveFirstEvent;
@@ -523,6 +531,7 @@ function createWhatsAppManager({
                 account: null,
                 lastError: 'QR code expired before scanning. Click Link WhatsApp via QR to try again.',
               });
+              emitUpdate('error', { error: rt.lastError });
             }
             resolvePairingDone({ status: rt.status });
           }, pairingTimeoutMs)
@@ -591,14 +600,16 @@ function createWhatsAppManager({
               qrGeneratedAt: generatedAt,
               lastError: null,
             });
-            clearTimeout(firstTimer);
-            resolveFirstEvent({
+            const qrPayload = {
               status: 'Scan QR',
               qr: qrDataUrl,
               qrGeneratedAt: generatedAt,
               account: null,
               lastError: null,
-            });
+            };
+            emitUpdate('qr', qrPayload);
+            clearTimeout(firstTimer);
+            resolveFirstEvent(qrPayload);
           } catch (err) {
             logBridgeError('QR generation error', err);
           }
@@ -610,6 +621,7 @@ function createWhatsAppManager({
             qr: null,
             qrGeneratedAt: null,
           });
+          emitUpdate('status', { status: 'Syncing session' });
         }
 
         if (connection === 'open') {
@@ -629,13 +641,22 @@ function createWhatsAppManager({
             lastError: null,
             account,
           });
+          const openPayload = {
+            status: 'Connected',
+            qr: null,
+            qrGeneratedAt: null,
+            account,
+            lastError: null,
+          };
           if (isVercel) {
-            // Close the pairing socket on serverless so it doesn't freeze open and collide with future sends.
+            // Flush any due pending messages on this already-open socket before closing it.
+            await flushOpenSocket(sock).catch(() => {});
             closeCurrentSocket();
           }
-          finishAll({ status: 'Connected', qr: null, qrGeneratedAt: null, account, lastError: null });
+          emitUpdate('connected', openPayload);
+          finishAll(openPayload);
           if (onReady) onReady();
-          processQueue().catch(() => {});
+          if (!isVercel) processQueue().catch(() => {});
         }
 
         if (connection === 'close') {
@@ -649,6 +670,7 @@ function createWhatsAppManager({
               qrGeneratedAt: null,
               lastError: null,
             });
+            emitUpdate('status', { status: 'Syncing session' });
             spawn().catch((err) => logBridgeError('WhatsApp restart error', err));
             return;
           }
@@ -663,6 +685,7 @@ function createWhatsAppManager({
               account: null,
               lastError: 'WhatsApp was logged out from your phone. Scan a QR code to link again.',
             });
+            emitUpdate('error', { error: rt.lastError });
             finishAll({ status: 'Disconnected', qr: null, lastError: rt.lastError });
             return;
           }
@@ -691,7 +714,15 @@ function createWhatsAppManager({
                 lastError: null,
                 account,
               });
-              finishAll({ status: 'Connected', qr: null, qrGeneratedAt: null, account, lastError: null });
+              const connPayload = {
+                status: 'Connected',
+                qr: null,
+                qrGeneratedAt: null,
+                account,
+                lastError: null,
+              };
+              emitUpdate('connected', connPayload);
+              finishAll(connPayload);
             }
             return;
           }
@@ -706,6 +737,7 @@ function createWhatsAppManager({
               ? 'QR code expired before scanning. Click Link WhatsApp via QR to try again.'
               : msg || 'WhatsApp connection closed before pairing completed. Try linking again.',
           });
+          emitUpdate('error', { error: rt.lastError });
           finishAll({ status: 'Disconnected', qr: null, lastError: rt.lastError });
         }
       });
@@ -721,10 +753,45 @@ function createWhatsAppManager({
         account: null,
         lastError: String(err?.message || err || 'Unable to start WhatsApp session.'),
       });
+      emitUpdate('error', { error: rt.lastError });
       finishAll({ status: 'Connection failed', qr: null, lastError: rt.lastError });
     });
 
     return { firstEventPromise, pairingPromise };
+  }
+
+  async function startPairingStream({ onUpdate } = {}) {
+    closeCurrentSocket();
+    await clearAuthState();
+    await setState({
+      status: 'Starting',
+      qr: null,
+      qrGeneratedAt: null,
+      account: null,
+      lastError: null,
+    });
+    const { pairingPromise } = startSocketSession({
+      waitForQrMs: 15000,
+      pairingTimeoutMs: 120000,
+      onUpdate,
+    });
+    return {
+      pairingPromise,
+      abort: async () => {
+        rt.generation += 1;
+        closeCurrentSocket();
+        const meta = await getPersistedSessionMeta();
+        if (!meta.registered && rt.status !== 'Connected') {
+          await setState({
+            status: 'Disconnected',
+            qr: null,
+            qrGeneratedAt: null,
+            account: null,
+            lastError: null,
+          });
+        }
+      },
+    };
   }
 
   async function connectAndWait({ forceRestart = false } = {}) {
@@ -866,6 +933,76 @@ function createWhatsAppManager({
     });
   }
 
+  async function flushOpenSocket(sock) {
+    if (!sock || rt.busy) return { sent: 0, review: 0 };
+    rt.busy = true;
+    let sent = 0;
+    let review = 0;
+    try {
+      const { jobs, messages } = await getCollections();
+      const todayStr = day();
+      const dueMessages = await messages
+        .find({ status: 'pending', due: { $lte: todayStr } })
+        .sort({ createdAt: 1, due: 1 })
+        .toArray();
+      for (const m of dueMessages) {
+        const job = await jobs.findOne({ id: m.jobId });
+        if (!job) {
+          await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
+          continue;
+        }
+        if (!job.consent) continue;
+        const claim = await messages.updateOne(
+          { id: m.id, status: 'pending' },
+          { $set: { status: 'sending' } }
+        );
+        if (!claim.modifiedCount) continue;
+        try {
+          const digits = String(m.phone || '').replace(/\D/g, '');
+          if (!/^[1-9]\d{6,14}$/.test(digits)) {
+            throw new Error('Invalid WhatsApp mobile number');
+          }
+          const lookup = await sock.onWhatsApp(`${digits}@s.whatsapp.net`).catch(() => null);
+          const firstMatch = Array.isArray(lookup) ? lookup[0] : null;
+          if (firstMatch && firstMatch.exists === false) {
+            throw new Error('Number not registered on WhatsApp');
+          }
+          const targetJid = firstMatch?.jid || `${digits}@s.whatsapp.net`;
+          await sock.sendMessage(targetJid, { text: m.text });
+          await messages.updateOne(
+            { id: m.id },
+            {
+              $set: { status: 'sent', sentAt: new Date().toISOString() },
+              $unset: { error: '' },
+            }
+          );
+          sent += 1;
+          await sleep(400);
+        } catch (e) {
+          const msg = String(e?.message || e);
+          if (/connection closed|timed out|not open|disconnected|econnreset/i.test(msg)) {
+            await messages.updateOne(
+              { id: m.id },
+              { $set: { status: 'pending' }, $unset: { error: '' } }
+            );
+            break;
+          }
+          await messages.updateOne(
+            { id: m.id },
+            { $set: { status: 'review', error: msg } }
+          );
+          review += 1;
+        }
+      }
+      await rt.authWriteChain.catch(() => {});
+    } catch (err) {
+      logBridgeError('Flush open socket error', err);
+    } finally {
+      rt.busy = false;
+    }
+    return { sent, review };
+  }
+
   async function processQueue() {
     if (rt.busy) {
       rt.rerun = true;
@@ -987,14 +1124,20 @@ function createWhatsAppManager({
 
   async function disconnect() {
     rt.generation += 1;
-    const s = rt.sock;
+    let s = rt.sock;
     const wasConnected = rt.status === 'Connected';
     rt.sock = null;
+    if (!s && isVercel) {
+      const meta = await getPersistedSessionMeta();
+      if (meta.registered) {
+        s = await ensureConnected(5000).catch(() => null);
+      }
+    }
     if (s) {
       try {
         s.ev.removeAllListeners();
       } catch {}
-      if (wasConnected) {
+      if (wasConnected || isVercel) {
         await Promise.race([Promise.resolve(s.logout()).catch(() => {}), sleep(5000)]);
       }
       try {
@@ -1053,6 +1196,7 @@ function createWhatsAppManager({
     getRemoteState,
     connect,
     connectAndWait,
+    startPairingStream,
     disconnect,
     processQueue,
     init,

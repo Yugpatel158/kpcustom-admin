@@ -181,12 +181,18 @@ const wa = createWhatsAppManager({
   isVercel: IS_VERCEL,
 });
 
-function triggerQueueProcessing() {
+async function triggerQueueProcessing({ awaitOnVercelMs = 0 } = {}) {
   const task = wa.processQueue().catch((err) => {
     console.error('WhatsApp queue trigger error:', err?.message || err);
   });
   if (IS_VERCEL) {
     waitUntil(task);
+    if (awaitOnVercelMs > 0) {
+      await Promise.race([
+        task,
+        new Promise((resolve) => setTimeout(resolve, awaitOnVercelMs)),
+      ]);
+    }
   }
   return task;
 }
@@ -659,6 +665,85 @@ app.get('/api/state', async (req, res) => {
   }
 });
 
+app.get('/api/whatsapp/pair', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let closed = false;
+  const writeEvent = (event, data) => {
+    if (closed || res.writableEnded) return;
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    } catch {}
+  };
+
+  const current = IS_VERCEL ? await getRemoteWaState() : wa.getState();
+  if (current.status === 'Connected') {
+    writeEvent('connected', current);
+    return res.end();
+  }
+
+  writeEvent('status', { status: 'Starting' });
+  let handle = null;
+  let heartbeat = null;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (heartbeat) clearInterval(heartbeat);
+    if (!res.writableEnded) {
+      try {
+        res.end();
+      } catch {}
+    }
+  };
+
+  try {
+    handle = await wa.startPairingStream({
+      onUpdate: (event, payload) => {
+        const sseEvent = event === 'error' ? 'pair_error' : event;
+        writeEvent(sseEvent, payload);
+        if (event === 'connected' || event === 'error') {
+          cleanup();
+        }
+      },
+    });
+  } catch (err) {
+    writeEvent('pair_error', { error: String(err?.message || 'Unable to start WhatsApp pairing.') });
+    return cleanup();
+  }
+
+  heartbeat = setInterval(async () => {
+    if (closed || res.writableEnded) return;
+    try {
+      res.write(': ping\n\n');
+    } catch {}
+    if (IS_VERCEL && hasMongoUri()) {
+      try {
+        const remote = await getRemoteWaState();
+        if (remote.status === 'Disconnected' && remote.lastError === null) {
+          await handle?.abort();
+          cleanup();
+        }
+      } catch {}
+    }
+  }, 3000);
+  heartbeat.unref?.();
+
+  req.on('close', () => {
+    if (!closed) {
+      handle?.abort().catch(() => {});
+      cleanup();
+    }
+  });
+
+  await handle.pairingPromise.catch(() => {});
+  cleanup();
+});
+
 app.post('/api/connect', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
@@ -895,7 +980,7 @@ app.post('/api/jobs', async (req, res) => {
     const { jobs, messages } = await getCollections();
     await jobs.insertOne({ ...job });
     await messages.insertMany(msgDocs.map((m) => ({ ...m })));
-    triggerQueueProcessing();
+    await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
     res.json(job);
   } catch (err) {
     console.error('Create job error:', err.message);
@@ -1034,7 +1119,7 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
       }
     }
 
-    triggerQueueProcessing();
+    await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
     res.json({ ok: true });
   } catch (err) {
     console.error('Update job error:', err.message);
@@ -1092,7 +1177,7 @@ app.post('/api/jobs/:id/optin', validateSafeId, async (req, res) => {
       { jobId: req.params.id, status: 'cancelled' },
       { $set: { status: 'pending' }, $unset: { error: '' } }
     );
-    triggerQueueProcessing();
+    await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
     res.json({ ok: true });
   } catch (err) {
     console.error('Opt-in error:', err.message);
@@ -1208,7 +1293,7 @@ app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
       { $set: { status: 'pending' }, $unset: { error: '' } }
     );
     if (!upd.matchedCount) return res.sendStatus(400);
-    triggerQueueProcessing();
+    await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
     res.json({ ok: true });
   } catch (err) {
     console.error('Retry message error:', err.message);
