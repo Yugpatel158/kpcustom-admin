@@ -52,15 +52,16 @@ if ($('loginForm')) {
       e.target.reset();
 
       const params = new URLSearchParams(location.search);
-      const next = params.get('next');
+      const rawNext = params.get('next');
+      const next = rawNext && rawNext.endsWith('.html') ? rawNext.slice(0, -5) : rawNext;
       const allowedNext = new Set([
         '/',
-        '/customers.html',
-        '/add-customer.html',
-        '/maintenance.html',
-        '/messages.html',
-        '/whatsapp.html',
-        '/profile.html',
+        '/customers',
+        '/add-customer',
+        '/maintenance',
+        '/messages',
+        '/whatsapp',
+        '/profile',
       ]);
       location.replace(next && allowedNext.has(next) ? next : '/');
     } catch (err) {

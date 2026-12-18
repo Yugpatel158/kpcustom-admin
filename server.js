@@ -3,7 +3,7 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const crypto = require('crypto');
-const { hasMongoUri, formatMongoError, getDb, getCollections } = require('./db');
+const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections } = require('./db');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
@@ -218,12 +218,12 @@ const SERVICE_LABELS = {
 const SERVICES_WITH_REQUIRED_TENURE = ['PPF', 'Coating'];
 
 const PROTECTED_PAGES = {
-  '/customers.html': 'customers.html',
-  '/add-customer.html': 'add-customer.html',
-  '/maintenance.html': 'maintenance.html',
-  '/messages.html': 'messages.html',
-  '/whatsapp.html': 'whatsapp.html',
-  '/profile.html': 'profile.html',
+  '/customers': 'customers.html',
+  '/add-customer': 'add-customer.html',
+  '/maintenance': 'maintenance.html',
+  '/messages': 'messages.html',
+  '/whatsapp': 'whatsapp.html',
+  '/profile': 'profile.html',
 };
 
 const memoryLoginAttempts = new Map();
@@ -416,26 +416,102 @@ app.use('/api', (req, res, next) => {
 
 app.use('/api', verifySameOriginPost);
 
+app.get('/api', (req, res) => {
+  res.json({
+    ok: true,
+    service: 'KPCustom Detailing Studio API',
+    environment: IS_VERCEL ? 'vercel' : 'local',
+    database: {
+      mode: hasMongoUri() ? 'mongodb-atlas' : 'local-json',
+      name: hasMongoUri() ? DB_NAME : 'data.json',
+    },
+    pages: ['/', '/login', ...Object.keys(PROTECTED_PAGES)],
+    endpoints: {
+      public: ['GET /api', 'GET /api/health', 'POST /api/login'],
+      authenticated: [
+        'POST /api/logout',
+        'GET /api/state',
+        'POST /api/connect',
+        'POST /api/disconnect',
+        'POST /api/jobs',
+        'POST /api/jobs/:id/update',
+        'POST /api/jobs/:id/delete',
+        'POST /api/jobs/:id/optout',
+        'POST /api/jobs/:id/optin',
+        'POST /api/jobs/:id/complete',
+        'POST /api/jobs/:id/work',
+        'POST /api/messages/:id/retry',
+      ],
+    },
+    timestamp: new Date().toISOString(),
+  });
+});
+
 app.get('/api/health', async (req, res) => {
   const missingEnv = getMissingEnvNames();
+  const environment = IS_VERCEL ? 'vercel' : 'local';
   if (missingEnv.length) {
     return res.status(503).json({
       ok: false,
+      service: 'KPCustom Detailing Studio',
+      environment,
       error: `Missing environment variables: ${missingEnv.join(', ')}`,
+      timestamp: new Date().toISOString(),
     });
   }
   if (!requireDbConfig(res)) return;
   if (!hasMongoUri()) {
-    return res.json({ ok: true });
+    const waState = wa.getState();
+    return res.json({
+      ok: true,
+      service: 'KPCustom Detailing Studio',
+      environment,
+      database: {
+        mode: 'local-json',
+        connected: true,
+        name: 'data.json',
+      },
+      whatsapp: {
+        status: waState.status,
+        workerOnline: Boolean(waState.workerOnline),
+      },
+      timestamp: new Date().toISOString(),
+    });
   }
   try {
     const db = await getDb();
     await db.command({ ping: 1 });
-    res.json({ ok: true });
+    const waState = IS_VERCEL ? await getRemoteWaState() : wa.getState();
+    res.json({
+      ok: true,
+      service: 'KPCustom Detailing Studio',
+      environment,
+      database: {
+        mode: 'mongodb-atlas',
+        connected: true,
+        name: DB_NAME,
+      },
+      whatsapp: {
+        status: waState.status,
+        workerOnline: Boolean(waState.workerOnline),
+      },
+      timestamp: new Date().toISOString(),
+    });
   } catch (err) {
     const reason = formatMongoError(err);
     console.error('Health check failed:', reason);
-    res.status(500).json({ ok: false, error: reason });
+    res.status(500).json({
+      ok: false,
+      service: 'KPCustom Detailing Studio',
+      environment,
+      database: {
+        mode: 'mongodb-atlas',
+        connected: false,
+        name: DB_NAME,
+      },
+      error: reason,
+      timestamp: new Date().toISOString(),
+    });
   }
 });
 
@@ -505,7 +581,16 @@ app.get('/api/state', async (req, res) => {
     ]);
     res.json({
       ...waState,
+      environment: IS_VERCEL ? 'vercel' : 'local',
+      database: mode === 'mongodb-atlas' ? DB_NAME : 'data.json',
       storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
+      summary: {
+        customers: jobList.length,
+        messages: msgList.length,
+        sentMessages: msgList.filter((m) => m.status === 'sent').length,
+        pendingMessages: msgList.filter((m) => m.status === 'pending').length,
+        reviewMessages: msgList.filter((m) => m.status === 'review').length,
+      },
       jobs: jobList,
       messages: msgList,
     });
@@ -1117,10 +1202,14 @@ app.get('/', (req, res) => {
 });
 
 app.get('/index.html', (req, res) => {
-  res.redirect('/');
+  res.redirect(301, '/');
 });
 
-app.get(['/login', '/login.html'], (req, res) => {
+app.get('/login.html', (req, res) => {
+  res.redirect(301, '/login');
+});
+
+app.get('/login', (req, res) => {
   if (isAdmin(req)) return res.redirect('/');
   sendNoStoreFile(res, path.join(VIEWS_DIR, 'login.html'));
 });
@@ -1133,17 +1222,26 @@ app.get('/app.js', (req, res) => {
   res.sendFile(path.join(VIEWS_DIR, 'app.js'));
 });
 
-app.get(Object.keys(PROTECTED_PAGES), (req, res) => {
-  if (!isAdmin(req)) {
-    return res.redirect('/?next=' + encodeURIComponent(req.path));
+app.get(
+  Object.keys(PROTECTED_PAGES).map((route) => `${route}.html`),
+  (req, res) => {
+    const cleanTarget = req.path.slice(0, -'.html'.length);
+    res.redirect(301, cleanTarget);
   }
-  sendNoStoreFile(res, path.join(VIEWS_DIR, PROTECTED_PAGES[req.path]));
+);
+
+app.get(Object.keys(PROTECTED_PAGES), (req, res) => {
+  const cleanPath = req.path.replace(/\/+$/, '') || '/';
+  if (!isAdmin(req)) {
+    return res.redirect('/?next=' + encodeURIComponent(cleanPath));
+  }
+  sendNoStoreFile(res, path.join(VIEWS_DIR, PROTECTED_PAGES[cleanPath]));
 });
 
 app.use(express.static(PUBLIC_DIR));
 
 app.use((req, res) => {
-  if (req.path.startsWith('/api/')) {
+  if (req.path === '/api' || req.path.startsWith('/api/')) {
     return res.status(404).json({ error: 'Not found.' });
   }
   if (!isAdmin(req)) {

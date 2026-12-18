@@ -366,7 +366,7 @@ function updateSharedHeader() {
           .slice(0, 12)
           .map(
             (notification) => `
-              <a class="header-notification-item" href="/maintenance.html">
+              <a class="header-notification-item" href="/maintenance">
                 <span class="notification-item-dot" aria-hidden="true"></span>
                 <span class="notification-item-copy">
                   <strong>${esc(notification.title)}</strong>
@@ -2164,7 +2164,7 @@ function mountMessagesSidebarLink() {
     if (!whatsappLink) return;
 
     const link = document.createElement('a');
-    link.href = '/messages.html';
+    link.href = '/messages';
     link.className = `side-link ${PAGE === 'messages' ? 'active' : ''}`.trim();
     link.dataset.nav = 'messages';
     if (PAGE === 'messages') link.setAttribute('aria-current', 'page');
@@ -2190,23 +2190,23 @@ function mountMobileTabBar() {
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
       <span>Overview</span>
     </a>
-    <a href="/customers.html" class="mobile-tab ${PAGE === 'customers' ? 'active' : ''}">
+    <a href="/customers" class="mobile-tab ${PAGE === 'customers' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
       <span>Customers</span>
     </a>
-    <a href="/add-customer.html" class="mobile-tab is-add ${PAGE === 'add-customer' ? 'active' : ''}">
+    <a href="/add-customer" class="mobile-tab is-add ${PAGE === 'add-customer' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       <span>Add</span>
     </a>
-    <a href="/maintenance.html" class="mobile-tab ${PAGE === 'maintenance' ? 'active' : ''}">
+    <a href="/maintenance" class="mobile-tab ${PAGE === 'maintenance' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
       <span>Care</span>
     </a>
-    <a href="/messages.html" class="mobile-tab ${PAGE === 'messages' ? 'active' : ''}">
+    <a href="/messages" class="mobile-tab ${PAGE === 'messages' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M8 10h8M8 14h5"/></svg>
       <span>Messages</span>
     </a>
-    <a href="/whatsapp.html" class="mobile-tab ${PAGE === 'whatsapp' ? 'active' : ''}">
+    <a href="/whatsapp" class="mobile-tab ${PAGE === 'whatsapp' ? 'active' : ''}">
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
       <span>WhatsApp</span>
     </a>
