@@ -58,6 +58,7 @@ if ($('loginForm')) {
         '/customers.html',
         '/add-customer.html',
         '/maintenance.html',
+        '/messages.html',
         '/whatsapp.html',
         '/profile.html',
       ]);

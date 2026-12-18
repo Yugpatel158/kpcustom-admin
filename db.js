@@ -25,6 +25,18 @@ function getUri() {
   return uri;
 }
 
+function formatMongoError(err) {
+  const raw = String(err?.message || err || 'Unknown database error');
+  if (
+    err?.code === 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' ||
+    err?.cause?.cause?.code === 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' ||
+    /tlsv1 alert internal error|SSL alert number 80/i.test(raw)
+  ) {
+    return 'MongoDB Atlas rejected the TLS handshake (SSL alert 80). Verify your current IP (or 0.0.0.0/0) is allowed in Atlas Network Access and that the cluster is not paused.';
+  }
+  return raw.replace(/mongodb(\+srv)?:\/\/[^@\s]+@/gi, 'mongodb$1://<redacted>@');
+}
+
 function getGlobalCache() {
   if (!globalThis.__kpMongo) {
     globalThis.__kpMongo = {
@@ -245,6 +257,7 @@ async function getCollections() {
 module.exports = {
   DB_NAME,
   hasMongoUri,
+  formatMongoError,
   getClientPromise,
   getDb,
   getCollections,

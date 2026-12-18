@@ -176,25 +176,10 @@
                 <p id="waIdleCopy">Pair an authorized WhatsApp account to dispatch completion summaries and annual care reminders automatically.</p>
                 <div id="waErrorBox" class="wa-error-pill" hidden></div>
 
-                <div id="waMethodBox" class="wa-method-box">
-                  <div class="wa-method-tabs" id="waMethodTabs" role="group" aria-label="Pairing method">
-                    <button type="button" class="wa-method-tab active" data-wa-method="code">Phone Code (Mobile)</button>
-                    <button type="button" class="wa-method-tab" data-wa-method="qr">QR Code</button>
-                  </div>
-                  <div id="waPhonePairWrap" class="wa-phone-pair">
-                    <label for="waPairPhone">Studio WhatsApp mobile number</label>
-                    <div class="phone-input-group wa-pair-input">
-                      <span class="phone-prefix">+91</span>
-                      <input id="waPairPhone" type="tel" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="9876543210" autocomplete="tel-national">
-                    </div>
-                    <small>Get an 8-digit code to paste directly in WhatsApp on this phone — no second screen needed.</small>
-                  </div>
-                </div>
-
                 <div class="wa-steps-mini" id="waIdleSteps">
                   <span><strong>1</strong> Open WhatsApp</span>
                   <span><strong>2</strong> Linked Devices</span>
-                  <span><strong>3</strong> Link with Code or QR</span>
+                  <span><strong>3</strong> Link a Device and scan the QR</span>
                 </div>
               </div>
 
@@ -206,17 +191,7 @@
                   </svg>
                 </div>
                 <h3 id="waLoadingTitle">Initializing WhatsApp engine</h3>
-                <p id="waLoadingCopy">Preparing encrypted session handshake. Your pairing code or QR will appear shortly.</p>
-              </div>
-
-              <div id="waCodeStage" class="wa-stage-panel" hidden>
-                <span class="wa-connected-kicker" style="color:#93c5fd;">8-Digit Linking Code</span>
-                <h3>Enter this code in WhatsApp</h3>
-                <div class="wa-code-box">
-                  <code id="waPairingCode" class="wa-pairing-code">---- ----</code>
-                  <button id="copyPairingCode" type="button" class="secondary sm">Copy code</button>
-                </div>
-                <p>Open WhatsApp &rarr; Settings &rarr; Linked Devices &rarr; Link a Device &rarr; <strong>Link with phone number instead</strong>.</p>
+                <p id="waLoadingCopy">Preparing encrypted session handshake. Your QR code will appear shortly.</p>
               </div>
 
               <div id="qrStage" class="qr-stage" hidden>

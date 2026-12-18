@@ -27,23 +27,31 @@ function getWhatsAppPhone(info) {
   return /^[1-9]\d{6,14}$/.test(phone) ? phone : '';
 }
 
-function normalizePairingPhone(raw) {
-  let digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length === 10) digits = '91' + digits;
-  return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
-}
-
 function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
   let client = null;
   let status = 'Disconnected';
   let qr = null;
-  let pairingCode = null;
   let account = null;
   let lastError = null;
   let busy = false;
   let rerun = false;
   let syncTimer = null;
   let syncInFlight = false;
+  let lastBridgeErrorKey = '';
+  let lastBridgeErrorAt = 0;
+
+  function logBridgeError(label, err) {
+    const msg = String(err?.message || err || 'Unknown error');
+    const clean = /tlsv1 alert internal error|SSL alert number 80/i.test(msg)
+      ? 'MongoDB Atlas rejected the TLS handshake (SSL alert 80). Check Atlas Network Access (IP allowlist) and cluster status.'
+      : msg;
+    const now = Date.now();
+    if (clean !== lastBridgeErrorKey || now - lastBridgeErrorAt >= 60000) {
+      lastBridgeErrorKey = clean;
+      lastBridgeErrorAt = now;
+      console.error(`${label}:`, clean);
+    }
+  }
 
   async function publishState() {
     if (!hasMongoUri || !hasMongoUri() || !getDb) return;
@@ -55,23 +63,22 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
           $set: {
             status,
             qr,
-            pairingCode,
             account,
             lastError,
             updatedAt: new Date(),
           },
+          $unset: { pairingCode: '' },
         },
         { upsert: true }
       );
     } catch (err) {
-      console.error('WhatsApp bridge publish error:', err.message);
+      logBridgeError('WhatsApp bridge publish error', err);
     }
   }
 
   function setState(patch) {
     if ('status' in patch) status = patch.status;
     if ('qr' in patch) qr = patch.qr;
-    if ('pairingCode' in patch) pairingCode = patch.pairingCode;
     if ('account' in patch) account = patch.account;
     if ('lastError' in patch) lastError = patch.lastError;
     publishState();
@@ -87,14 +94,14 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       if (cmd) {
         await col.deleteOne({ _id: 'command' });
         if (cmd.action === 'connect') {
-          connect({ phoneNumber: cmd.phoneNumber || '', forceRestart: true });
+          connect({ forceRestart: true });
         } else if (cmd.action === 'disconnect') {
           await disconnect();
         }
       }
       await publishState();
     } catch (err) {
-      console.error('WhatsApp bridge poll error:', err.message);
+      logBridgeError('WhatsApp bridge poll error', err);
     } finally {
       syncInFlight = false;
     }
@@ -185,12 +192,11 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
     }
   }
 
-  function connect({ phoneNumber = '', forceRestart = false } = {}) {
-    const cleanPhone = phoneNumber ? normalizePairingPhone(phoneNumber) : '';
+  function connect({ forceRestart = false } = {}) {
     if (
       !forceRestart &&
       client &&
-      ['Starting', 'Scan QR', 'Enter Pairing Code', 'Syncing session', 'Connected'].includes(status)
+      ['Starting', 'Scan QR', 'Syncing session', 'Connected'].includes(status)
     ) {
       return status;
     }
@@ -200,14 +206,9 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       } catch {}
       client = null;
     }
-    if (cleanPhone) {
-      clearSavedSessionDir();
-    }
-
     setState({
       status: 'Starting',
       qr: null,
-      pairingCode: null,
       account: null,
       lastError: null,
     });
@@ -224,18 +225,11 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         ],
       },
     };
-    if (cleanPhone) {
-      clientOpts.pairWithPhoneNumber = {
-        phoneNumber: cleanPhone,
-        showNotification: true,
-      };
-    }
-
     const c = new Client(clientOpts);
     client = c;
 
     c.on('qr', async (value) => {
-      if (client === c && !cleanPhone) {
+      if (client === c) {
         const qrDataUrl = await QR.toDataURL(value, {
           margin: 1,
           width: 280,
@@ -244,20 +238,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         setState({
           status: 'Scan QR',
           qr: qrDataUrl,
-          pairingCode: null,
-          lastError: null,
-        });
-      }
-    });
-
-    c.on('code', (code) => {
-      if (client === c) {
-        const raw = String(code || '').trim().toUpperCase();
-        const formatted = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4)}` : raw;
-        setState({
-          status: 'Enter Pairing Code',
-          qr: null,
-          pairingCode: formatted,
           lastError: null,
         });
       }
@@ -268,7 +248,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         setState({
           status: 'Syncing session',
           qr: null,
-          pairingCode: null,
         });
       }
     });
@@ -278,7 +257,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         setState({
           status: 'Syncing session',
           qr: null,
-          pairingCode: null,
           lastError: null,
         });
       }
@@ -289,7 +267,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
         setState({
           status: 'Connected',
           qr: null,
-          pairingCode: null,
           lastError: null,
           account: {
             name: String(c.info?.pushname || 'Studio WhatsApp').trim() || 'Studio WhatsApp',
@@ -304,9 +281,8 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       if (client === c) {
         setState({
           status: 'Authentication failed',
-          lastError: String(msg || 'Phone session rejected. Please re-link.'),
+          lastError: String(msg || 'WhatsApp session rejected. Please scan a new QR code.'),
           qr: null,
-          pairingCode: null,
           account: null,
         });
         client = null;
@@ -323,7 +299,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
           status: 'Disconnected',
           lastError: loggedOut ? null : reason ? `Disconnected (${reason})` : null,
           qr: null,
-          pairingCode: null,
           account: null,
         });
         client = null;
@@ -339,9 +314,8 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       if (client === c) {
         setState({
           status: 'Connection failed',
-          lastError: String(err?.message || 'Unable to launch WhatsApp Web browser session.'),
+          lastError: String(err?.message || err || 'Unable to initialize WhatsApp Web browser session.'),
           qr: null,
-          pairingCode: null,
           account: null,
         });
         client = null;
@@ -359,7 +333,6 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
     setState({
       status: 'Disconnected',
       qr: null,
-      pairingCode: null,
       account: null,
       lastError: null,
     });
@@ -381,7 +354,7 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       const { messages } = await getCollections();
       await messages.updateMany({ status: 'sending' }, { $set: { status: 'pending' } });
     } catch (err) {
-      console.error('Could not recover sending messages on boot:', err.message);
+      logBridgeError('Could not recover sending messages on boot', err);
     }
 
     await publishState();
@@ -397,7 +370,7 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
   }
 
   return {
-    getState: () => ({ status, qr, pairingCode, account, lastError, workerOnline: true }),
+    getState: () => ({ status, qr, account, lastError, workerOnline: true }),
     connect,
     disconnect,
     processQueue,
@@ -405,4 +378,4 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
   };
 }
 
-module.exports = { createWhatsAppManager, normalizePairingPhone };
+module.exports = { createWhatsAppManager };

@@ -3,7 +3,7 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const crypto = require('crypto');
-const { hasMongoUri, getDb, getCollections } = require('./db');
+const { hasMongoUri, formatMongoError, getDb, getCollections } = require('./db');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
@@ -52,7 +52,7 @@ class MongoSessionStore extends session.Store {
         cb(null, parsed || null);
       })
       .catch((err) => {
-        console.error('Session store read error:', err.message);
+        console.error('Session store read error:', formatMongoError(err));
         cb(null, null);
       });
   }
@@ -71,7 +71,7 @@ class MongoSessionStore extends session.Store {
       )
       .then(() => cb(null))
       .catch((err) => {
-        console.error('Session store write error:', err.message);
+        console.error('Session store write error:', formatMongoError(err));
         cb(err);
       });
   }
@@ -84,7 +84,7 @@ class MongoSessionStore extends session.Store {
       .then((col) => col.updateOne({ _id: sid }, { $set: { expireAt } }))
       .then(() => cb(null))
       .catch((err) => {
-        console.error('Session store touch error:', err.message);
+        console.error('Session store touch error:', formatMongoError(err));
         cb(null);
       });
   }
@@ -94,7 +94,7 @@ class MongoSessionStore extends session.Store {
       .then((col) => col.deleteOne({ _id: sid }))
       .then(() => cb(null))
       .catch((err) => {
-        console.error('Session store destroy error:', err.message);
+        console.error('Session store destroy error:', formatMongoError(err));
         cb(null);
       });
   }
@@ -163,15 +163,9 @@ app.use(session(sessionConfig));
 
 const WA_BRIDGE_STALE_MS = 20000;
 
-function normalizePairingPhone(raw) {
-  let digits = String(raw || '').replace(/\D/g, '');
-  if (digits.length === 10) digits = '91' + digits;
-  return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
-}
-
 async function getRemoteWaState() {
   if (!hasMongoUri()) {
-    return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+    return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
   }
   try {
     const db = await getDb();
@@ -179,24 +173,23 @@ async function getRemoteWaState() {
     const updatedMs = doc?.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
     const workerOnline = Boolean(doc && Number.isFinite(updatedMs) && Date.now() - updatedMs < WA_BRIDGE_STALE_MS);
     if (!workerOnline) {
-      return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+      return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
     }
     return {
       status: doc.status || 'Disconnected',
       qr: doc.qr || null,
-      pairingCode: doc.pairingCode || null,
       account: doc.account || null,
       lastError: doc.lastError || null,
       workerOnline: true,
     };
   } catch (err) {
-    console.error('Read remote WhatsApp state error:', err.message);
-    return { status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false };
+    console.error('Read remote WhatsApp state error:', formatMongoError(err));
+    return { status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false };
   }
 }
 
 let wa = {
-  getState: () => ({ status: 'Worker offline', qr: null, pairingCode: null, account: null, lastError: null, workerOnline: false }),
+  getState: () => ({ status: 'Worker offline', qr: null, account: null, lastError: null, workerOnline: false }),
   connect: () => 'Worker offline',
   disconnect: async () => {},
   processQueue: async () => {},
@@ -268,7 +261,7 @@ async function getLoginRateStatus(ip) {
       }
       return { blocked: false, retryAfterSec: 0 };
     } catch (err) {
-      console.error('Rate-limit read error:', err.message);
+      console.error('Rate-limit read error:', formatMongoError(err));
     }
   }
 
@@ -306,7 +299,7 @@ async function recordFailedLogin(ip) {
       }
       return;
     } catch (err) {
-      console.error('Rate-limit write error:', err.message);
+      console.error('Rate-limit write error:', formatMongoError(err));
     }
   }
 
@@ -325,7 +318,7 @@ async function clearFailedLogins(ip) {
       const db = await getDb();
       await db.collection('login_attempts').deleteOne({ ip });
     } catch (err) {
-      console.error('Rate-limit clear error:', err.message);
+      console.error('Rate-limit clear error:', formatMongoError(err));
     }
   }
 }
@@ -440,8 +433,9 @@ app.get('/api/health', async (req, res) => {
     await db.command({ ping: 1 });
     res.json({ ok: true });
   } catch (err) {
-    console.error('Health check failed:', err.message);
-    res.status(500).json({ ok: false });
+    const reason = formatMongoError(err);
+    console.error('Health check failed:', reason);
+    res.status(500).json({ ok: false, error: reason });
   }
 });
 
@@ -476,8 +470,9 @@ app.post('/api/login', async (req, res) => {
     req.session.admin = true;
     req.session.save((saveErr) => {
       if (saveErr) {
-        console.error('Session save error:', saveErr.message);
-        return res.sendStatus(500);
+        const reason = formatMongoError(saveErr);
+        console.error('Session save error:', reason);
+        return res.status(500).json({ error: reason });
       }
       if (wa.getState().status === 'Connected') wa.processQueue();
       res.json({ ok: true });
@@ -515,21 +510,13 @@ app.get('/api/state', async (req, res) => {
       messages: msgList,
     });
   } catch (err) {
-    console.error('State load error:', err.message);
-    res.status(500).json({ error: 'Unable to load studio state.' });
+    const reason = formatMongoError(err);
+    console.error('State load error:', reason);
+    res.status(500).json({ error: reason });
   }
 });
 
 app.post('/api/connect', async (req, res) => {
-  const rawPhone = req.body && typeof req.body.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
-  let cleanPhone = '';
-  if (rawPhone) {
-    cleanPhone = normalizePairingPhone(rawPhone);
-    if (!cleanPhone) {
-      return res.status(400).json({ error: 'Enter a valid 10-digit mobile number (or number with country code).' });
-    }
-  }
-
   if (IS_VERCEL) {
     if (!requireDbConfig(res)) return;
     const remote = await getRemoteWaState();
@@ -543,12 +530,18 @@ app.post('/api/connect', async (req, res) => {
       const col = db.collection('wa_bridge');
       await col.updateOne(
         { _id: 'command' },
-        { $set: { action: 'connect', phoneNumber: cleanPhone, requestedAt: new Date() } },
+        {
+          $set: { action: 'connect', requestedAt: new Date() },
+          $unset: { phoneNumber: '' },
+        },
         { upsert: true }
       );
       await col.updateOne(
         { _id: 'state' },
-        { $set: { status: 'Starting', qr: null, pairingCode: null, lastError: null, updatedAt: new Date() } },
+        {
+          $set: { status: 'Starting', qr: null, lastError: null, updatedAt: new Date() },
+          $unset: { pairingCode: '' },
+        },
         { upsert: true }
       );
       return res.json({ status: 'Starting' });
@@ -558,7 +551,7 @@ app.post('/api/connect', async (req, res) => {
     }
   }
 
-  res.json({ status: wa.connect({ phoneNumber: cleanPhone, forceRestart: Boolean(cleanPhone) }) });
+  res.json({ status: wa.connect() });
 });
 
 app.post('/api/disconnect', async (req, res) => {
@@ -574,7 +567,10 @@ app.post('/api/disconnect', async (req, res) => {
       );
       await col.updateOne(
         { _id: 'state' },
-        { $set: { status: 'Disconnected', qr: null, pairingCode: null, account: null, lastError: null, updatedAt: new Date() } },
+        {
+          $set: { status: 'Disconnected', qr: null, account: null, lastError: null, updatedAt: new Date() },
+          $unset: { pairingCode: '' },
+        },
         { upsert: true }
       );
       return res.json({ ok: true });
