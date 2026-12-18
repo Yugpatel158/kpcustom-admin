@@ -337,7 +337,11 @@ function updateSharedHeader() {
   const meta = getStatusMeta(state.status);
   if ($('headerWaPill')) {
     $('headerWaPill').dataset.tone = meta.tone;
-    $('headerWaPill').title = `WhatsApp: ${state.status}`;
+    const accLabel =
+      state.status === 'Connected' && (state.account?.name || state.account?.phone)
+        ? ` — ${[state.account?.name, state.account?.phone ? formatPhoneDisplay(state.account.phone) : ''].filter(Boolean).join(' · ')}`
+        : '';
+    $('headerWaPill').title = `WhatsApp: ${state.status}${accLabel}`;
   }
   if ($('headerWaText')) {
     const label = esc(meta.shortLabel || state.status);
@@ -901,7 +905,9 @@ function renderWhatsAppPage() {
     }
 
     if (isConnected) {
-      if ($('waAccountName')) $('waAccountName').textContent = state.account?.name || 'Studio WhatsApp';
+      if ($('waAccountName')) {
+        $('waAccountName').textContent = state.account?.name || 'Studio WhatsApp';
+      }
       if ($('waAccountPhone')) {
         $('waAccountPhone').textContent = state.account?.phone
           ? formatPhoneDisplay(state.account.phone)
@@ -936,17 +942,19 @@ function renderWhatsAppPage() {
     }
 
     if ($('connect')) {
-      $('connect').disabled = isConnected || isLoading || isWorkerOffline;
-      $('connect').textContent = isConnected
-        ? 'Device linked'
-        : isQr
+      $('connect').hidden = isConnected;
+      $('connect').disabled = isConnected || isLoading || isQr || isWorkerOffline;
+      $('connect').textContent = isQr
         ? 'Awaiting QR scan...'
         : isLoading
         ? 'Connecting...'
         : 'Link WhatsApp via QR';
     }
     if ($('disconnect')) {
-      $('disconnect').disabled = isWorkerOffline || state.status === 'Disconnected';
+      const showDisconnect = isConnected || isQr || isLoading;
+      $('disconnect').hidden = !showDisconnect;
+      $('disconnect').disabled = !showDisconnect || isWorkerOffline;
+      $('disconnect').textContent = isConnected ? 'Disconnect WhatsApp' : 'Cancel pairing';
     }
   }
 }
@@ -2066,14 +2074,14 @@ if ($('disconnect')) {
   $('disconnect').addEventListener('click', async () => {
     if (state?.status === 'Connected') {
       const ok = await askConfirm({
-        title: 'Unlink studio WhatsApp?',
+        title: 'Disconnect studio WhatsApp?',
         message: 'This logs out the linked business phone session. You will need to scan a new QR code to resume automatic reminders.',
-        confirmLabel: 'Unlink WhatsApp',
+        confirmLabel: 'Disconnect WhatsApp',
         danger: true,
       });
       if (!ok) return;
     }
-    await action(() => api('disconnect', {}), 'WhatsApp session unlinked.');
+    await action(() => api('disconnect', {}), 'WhatsApp session disconnected.');
   });
 }
 

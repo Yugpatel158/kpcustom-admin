@@ -21,12 +21,23 @@ function extractPhoneFromJid(jid) {
   return /^[1-9]\d{6,14}$/.test(raw) ? raw : '';
 }
 
-function accountFromUser(user) {
-  if (!user) return null;
-  const phone = extractPhoneFromJid(user.id || user.jid);
-  const name = String(user.name || user.verifiedName || 'Studio WhatsApp').trim() || 'Studio WhatsApp';
-  if (!phone && !name) return null;
-  return { name, phone };
+function accountFromUser(user, fallbackUser) {
+  const primary = user || {};
+  const fallback = fallbackUser || {};
+  const phone =
+    extractPhoneFromJid(primary.id || primary.jid) ||
+    extractPhoneFromJid(fallback.id || fallback.jid);
+  const rawName = String(
+    primary.name ||
+      primary.verifiedName ||
+      primary.notify ||
+      fallback.name ||
+      fallback.verifiedName ||
+      fallback.notify ||
+      ''
+  ).trim();
+  if (!phone && !rawName) return null;
+  return { name: rawName || 'Studio WhatsApp', phone };
 }
 
 function createWhatsAppManager({
@@ -355,11 +366,20 @@ function createWhatsAppManager({
 
       const isRegistered = Boolean(credsDoc?.registered);
       if (isRegistered && bridgeStatus !== 'Disconnected' && bridgeStatus !== 'Authentication failed') {
+        const fromState = stateDoc?.account || {};
+        const fromCreds = accountFromUser(credsDoc?.me) || {};
+        const name =
+          (fromState.name && fromState.name !== 'Studio WhatsApp' ? fromState.name : '') ||
+          (fromCreds.name && fromCreds.name !== 'Studio WhatsApp' ? fromCreds.name : '') ||
+          fromState.name ||
+          fromCreds.name ||
+          'Studio WhatsApp';
+        const phone = fromState.phone || fromCreds.phone || '';
         return {
           status: 'Connected',
           qr: null,
           qrGeneratedAt: null,
-          account: stateDoc?.account || accountFromUser(credsDoc?.me) || null,
+          account: phone || name ? { name, phone } : null,
           lastError: null,
           workerOnline: true,
         };
@@ -504,7 +524,18 @@ function createWhatsAppManager({
       });
       rt.sock = sock;
 
-      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', async () => {
+        await saveCreds();
+        if (rt.generation !== myGen || rt.sock !== sock) return;
+        const latestAccount = accountFromUser(sock.user, state.creds?.me);
+        if (
+          rt.status === 'Connected' &&
+          latestAccount &&
+          (latestAccount.name !== rt.account?.name || latestAccount.phone !== rt.account?.phone)
+        ) {
+          await setState({ account: latestAccount });
+        }
+      });
 
       sock.ev.on('connection.update', async (update) => {
         if (rt.generation !== myGen || rt.sock !== sock) return;
@@ -547,7 +578,7 @@ function createWhatsAppManager({
 
         if (connection === 'open') {
           await saveCreds();
-          const account = accountFromUser(sock.user || state.creds?.me);
+          const account = accountFromUser(sock.user, state.creds?.me);
           await setState({
             status: 'Connected',
             qr: null,
@@ -716,7 +747,18 @@ function createWhatsAppManager({
         connectTimeoutMs: 15000,
       });
       rt.sock = sock;
-      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', async () => {
+        await saveCreds();
+        if (rt.generation !== myGen || rt.sock !== sock) return;
+        const latestAccount = accountFromUser(sock.user, state.creds?.me);
+        if (
+          rt.status === 'Connected' &&
+          latestAccount &&
+          (latestAccount.name !== rt.account?.name || latestAccount.phone !== rt.account?.phone)
+        ) {
+          await setState({ account: latestAccount });
+        }
+      });
 
       sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         if (rt.generation !== myGen || rt.sock !== sock) return;
