@@ -15,6 +15,7 @@ const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_COOKIE_NAME = 'kpcustom_sid';
+const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days, renewed on every request
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -58,8 +59,10 @@ class MongoSessionStore extends session.Store {
         cb(null, parsed || null);
       })
       .catch((err) => {
+        // Pass the error on (-> HTTP 500) instead of pretending there is no session,
+        // otherwise a short database hiccup signs the admin out.
         console.error('Session store read error:', formatMongoError(err));
-        cb(null, null);
+        cb(err);
       });
   }
 
@@ -152,17 +155,18 @@ const sessionConfig = {
   name: SESSION_COOKIE_NAME,
   secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   resave: false,
+  rolling: true,
   saveUninitialized: false,
   cookie: {
     httpOnly: true,
     sameSite: 'lax',
     secure: IS_VERCEL ? true : 'auto',
-    maxAge: 86400000,
+    maxAge: SESSION_TTL_SECONDS * 1000,
   },
 };
 
 if (hasMongoUri()) {
-  sessionConfig.store = new MongoSessionStore(86400);
+  sessionConfig.store = new MongoSessionStore(SESSION_TTL_SECONDS);
 }
 
 app.use(session(sessionConfig));
@@ -451,6 +455,7 @@ app.get('/api', (req, res) => {
       authenticated: [
         'POST /api/logout',
         'POST /api/change-password',
+        'POST /api/prefs',
         'GET /api/state',
         'POST /api/connect',
         'POST /api/disconnect',
@@ -634,17 +639,42 @@ app.post('/api/change-password', async (req, res) => {
   }
 });
 
+function normalizePrefs(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const advisorName = String(doc.advisorName || '').trim().slice(0, 40);
+  const defaultYears = ['0', '3', '5'].includes(String(doc.defaultYears)) ? String(doc.defaultYears) : '0';
+  return { advisorName: advisorName || 'Studio Admin', defaultYears };
+}
+
+app.post('/api/prefs', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const prefs = normalizePrefs({
+      advisorName: typeof body.advisorName === 'string' ? body.advisorName : '',
+      defaultYears: body.defaultYears,
+    });
+    await setSetting('prefs', { ...prefs, updatedAt: new Date().toISOString() });
+    res.json({ ok: true, prefs });
+  } catch (err) {
+    console.error('Save prefs error:', formatMongoError(err));
+    res.status(500).json({ error: 'Unable to save preferences.' });
+  }
+});
+
 app.get('/api/state', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const { jobs, messages, mode } = await getCollections();
-    const [jobList, msgList, waState] = await Promise.all([
+    const [jobList, msgList, waState, prefsDoc] = await Promise.all([
       jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
       messages.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
       IS_VERCEL ? getRemoteWaState() : Promise.resolve(wa.getState()),
+      getSetting('prefs').catch(() => null),
     ]);
     res.json({
       ...waState,
+      prefs: normalizePrefs(prefsDoc),
       environment: IS_VERCEL ? 'vercel' : 'local',
       database: mode === 'mongodb-atlas' ? DB_NAME : 'data.json',
       storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
@@ -733,7 +763,7 @@ app.get('/api/whatsapp/pair', async (req, res) => {
   }, 3000);
   heartbeat.unref?.();
 
-  req.on('close', () => {
+  res.on('close', () => {
     if (!closed) {
       handle?.abort().catch(() => {});
       cleanup();

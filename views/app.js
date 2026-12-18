@@ -21,6 +21,7 @@ const SERVICE_DISPLAY_NAMES = {
 
 let state = null;
 let lastStateHash = '';
+let prefsMigrationTried = false;
 let serviceFilter = 'ALL';
 let maintenanceStatusFilter = 'ALL';
 let msgFilter = 'ALL';
@@ -42,21 +43,43 @@ const esc = (s) =>
     }[c])
   );
 
+const DEFAULT_PREFS = { advisorName: 'Studio Admin', defaultYears: '0' };
+
+function cleanPrefs(raw) {
+  raw = raw && typeof raw === 'object' ? raw : {};
+  return {
+    advisorName: String(raw.advisorName || '').trim().slice(0, 40) || DEFAULT_PREFS.advisorName,
+    defaultYears: ['0', '3', '5'].includes(String(raw.defaultYears))
+      ? String(raw.defaultYears)
+      : DEFAULT_PREFS.defaultYears,
+  };
+}
+
+// Source of truth = database (state.prefs), so every phone/tablet/PC shows the same values.
+// localStorage is only a cache so the name does not flash on first paint.
 function getPrefs() {
+  if (state && state.prefs) return cleanPrefs(state.prefs);
   try {
-    const raw = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
-    return {
-      advisorName: String(raw.advisorName || 'Studio Admin').trim() || 'Studio Admin',
-      defaultYears: ['0', '3', '5'].includes(String(raw.defaultYears)) ? String(raw.defaultYears) : '0',
-    };
+    return cleanPrefs(JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
   } catch {
-    return { advisorName: 'Studio Admin', defaultYears: '3' };
+    return { ...DEFAULT_PREFS };
   }
 }
 
-function savePrefs(prefs) {
-  localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+function cachePrefs(prefs) {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+  } catch {}
+}
+
+async function savePrefs(prefs) {
+  const clean = cleanPrefs(prefs);
+  const res = await api('prefs', clean);
+  const saved = cleanPrefs(res?.prefs || clean);
+  if (state) state.prefs = saved;
+  cachePrefs(saved);
   applyAdvisorUI();
+  return saved;
 }
 
 function applyAdvisorUI() {
@@ -1364,6 +1387,7 @@ function render(force = false) {
     workerOnline: state.workerOnline,
     account: state.account,
     lastError: state.lastError,
+    prefs: state.prefs,
     jobs: state.jobs,
     messages: state.messages,
   });
@@ -1376,6 +1400,7 @@ function render(force = false) {
   if (PAGE === 'messages') renderMessagesPage();
   if (PAGE === 'whatsapp') renderWhatsAppPage();
   if (PAGE === 'profile') renderProfilePage();
+  if (typeof window.__fillProfileForm === 'function') window.__fillProfileForm();
 }
 
 /* =========================================================
@@ -1559,6 +1584,16 @@ async function refresh(forceRender = false) {
   }
 
   if ($('appShell')) $('appShell').hidden = false;
+  if (state?.prefs) {
+    cachePrefs(cleanPrefs(state.prefs));
+  } else if (state && !prefsMigrationTried) {
+    // First run after this update: push this device's old local settings to the database once.
+    prefsMigrationTried = true;
+    try {
+      const local = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
+      if (local && local.advisorName) savePrefs(local).catch(() => {});
+    } catch {}
+  }
   applyAdvisorUI();
   render(forceRender);
 
@@ -2249,17 +2284,32 @@ if ($('messages')) {
 
 // Profile page handlers
 if ($('profileForm')) {
-  const prefs = getPrefs();
-  $('prefAdvisorName').value = prefs.advisorName;
-  $('prefDefaultYears').value = prefs.defaultYears;
+  let profileDirty = false;
+  const fillProfileForm = () => {
+    if (profileDirty) return;
+    const prefs = getPrefs();
+    $('prefAdvisorName').value = prefs.advisorName;
+    $('prefDefaultYears').value = prefs.defaultYears;
+  };
+  fillProfileForm();
+  window.__fillProfileForm = fillProfileForm; // refreshed after the database prefs load / change
 
-  $('profileForm').addEventListener('submit', (e) => {
+  $('profileForm').addEventListener('input', () => {
+    profileDirty = true;
+  });
+
+  $('profileForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    savePrefs({
-      advisorName: $('prefAdvisorName').value.trim() || 'Studio Admin',
-      defaultYears: $('prefDefaultYears').value,
-    });
-    setNotice('Studio advisor preferences saved.', 'success');
+    try {
+      await savePrefs({
+        advisorName: $('prefAdvisorName').value.trim() || 'Studio Admin',
+        defaultYears: $('prefDefaultYears').value,
+      });
+      profileDirty = false;
+      setNotice('Preferences saved. They now apply on every device.', 'success');
+    } catch (err) {
+      setNotice(err?.message || 'Unable to save preferences.', 'error');
+    }
   });
 }
 

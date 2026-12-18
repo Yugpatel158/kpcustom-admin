@@ -159,6 +159,11 @@ function createWhatsAppManager({
     const baileys = await getBaileys();
     const { BufferJSON, initAuthCreds, proto } = baileys;
 
+    // Wait for any pending creds/keys write. After the QR scan WhatsApp forces a socket
+    // restart; if we reload auth before the freshly paired creds are saved we get stale
+    // creds and WhatsApp answers "logged out".
+    await rt.authWriteChain.catch(() => {});
+
     if (hasMongoUri && hasMongoUri() && getDb) {
       const db = await getDb();
       const col = db.collection('wa_auth');
@@ -486,6 +491,7 @@ function createWhatsAppManager({
       }
     };
     const myGen = ++rt.generation;
+    let freshPairing = false;
     let firstEventResolved = false;
     let resolveFirstEvent;
     const firstEventPromise = new Promise((res) => {
@@ -587,6 +593,7 @@ function createWhatsAppManager({
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
+          freshPairing = true;
           try {
             const qrDataUrl = await QR.toDataURL(qr, {
               margin: 1,
@@ -628,7 +635,9 @@ function createWhatsAppManager({
           await saveCreds();
           if (isVercel) {
             // Give Baileys a brief window after handshake so initial key sync & profile name settle.
-            await sleep(2000);
+            // A freshly linked device still has to upload pre-keys and sync app state.
+            // Closing the socket too early leaves WhatsApp with incomplete keys.
+            await sleep(freshPairing ? 10000 : 2000);
             await saveCreds();
             await rt.authWriteChain.catch(() => {});
           }
@@ -671,6 +680,7 @@ function createWhatsAppManager({
               lastError: null,
             });
             emitUpdate('status', { status: 'Syncing session' });
+            await rt.authWriteChain.catch(() => {});
             spawn().catch((err) => logBridgeError('WhatsApp restart error', err));
             return;
           }
@@ -908,6 +918,7 @@ function createWhatsAppManager({
           } else if (connection === 'close') {
             const code = lastDisconnect?.error?.output?.statusCode;
             if (code === DisconnectReason.restartRequired && !settled) {
+              await rt.authWriteChain.catch(() => {});
               openSock();
               return;
             }
