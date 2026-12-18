@@ -690,7 +690,7 @@ function renderMaintenance() {
   const q = ($('search')?.value || '').trim().toLowerCase();
   const filtered = scheduledJobs.filter((j) => {
     const matchesQuery =
-      !q || [j.name, j.vehicle, j.plate, j.phone].join(' ').toLowerCase().includes(q);
+      !q || [j.name, j.vehicle, j.plate, j.phone, formatPhoneDisplay(j.phone)].join(' ').toLowerCase().includes(q);
     const matchesService = serviceFilter === 'ALL' || j.service === serviceFilter;
     const list = j.maintenance || [];
     const matchesStatus =
@@ -1054,6 +1054,7 @@ function renderMessagesPage() {
       return [
         message.text,
         message.phone,
+        formatPhoneDisplay(message.phone || job?.phone),
         message.due,
         message.status,
         message.customerName,
@@ -1200,7 +1201,7 @@ function renderCustomers() {
   const filtered = allJobs.filter((j) => {
     const matchesQuery =
       !q ||
-      [j.name, j.phone, j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
+      [j.name, j.phone, formatPhoneDisplay(j.phone), j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
         .join(' ')
         .toLowerCase()
         .includes(q);

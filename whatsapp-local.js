@@ -342,14 +342,12 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       lastError: null,
     });
     if (c) {
-      try {
-        if (wasConnected) {
-          await c.logout();
-        }
-      } catch {}
-      try {
-        await c.destroy();
-      } catch {}
+      const withTimeout = (p, ms = 8000) =>
+        Promise.race([Promise.resolve(p).catch(() => {}), sleep(ms)]);
+      if (wasConnected) {
+        await withTimeout(c.logout());
+      }
+      await withTimeout(c.destroy());
     }
     clearSavedSessionDir();
   }
