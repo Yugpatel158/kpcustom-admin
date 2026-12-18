@@ -4,19 +4,6 @@
     "api/index.js": {
       "includeFiles": "views/**",
       "maxDuration": 300
-    },
-    "api/flush-queue.mjs": {
-      "maxDuration": 300,
-      "experimentalTriggers": [
-        { "type": "schedule/v1beta" }
-      ]
-    }
-  },
-  "schedules": {
-    "daily-whatsapp-reminders": {
-      "schedule": "0 9 * * *",
-      "timezone": "Asia/Kolkata",
-      "function": "api/flush-queue"
     }
   },
   "headers": [

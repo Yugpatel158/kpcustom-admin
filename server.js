@@ -12,6 +12,8 @@ try {
 } catch {}
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
+const IS_RENDER = process.env.KPCUSTOM_RUNTIME === 'render' || Boolean(process.env.RENDER);
+const RUNTIME_ENVIRONMENT = IS_VERCEL ? 'vercel' : IS_RENDER ? 'render' : 'local';
 const VIEWS_DIR = path.join(__dirname, 'views');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const SESSION_COOKIE_NAME = 'kpcustom_sid';
@@ -446,7 +448,7 @@ app.get('/api', (req, res) => {
   res.json({
     ok: true,
     service: 'KPCustom Detailing Studio API',
-    environment: IS_VERCEL ? 'vercel' : 'local',
+    environment: RUNTIME_ENVIRONMENT,
     database: {
       mode: hasMongoUri() ? 'mongodb-atlas' : 'local-json',
       name: hasMongoUri() ? DB_NAME : 'data.json',
@@ -478,7 +480,7 @@ app.get('/api', (req, res) => {
 
 app.get('/api/health', async (req, res) => {
   const missingEnv = getMissingEnvNames();
-  const environment = IS_VERCEL ? 'vercel' : 'local';
+  const environment = RUNTIME_ENVIRONMENT;
   if (missingEnv.length) {
     return res.status(503).json({
       ok: false,
@@ -677,7 +679,7 @@ app.get('/api/state', async (req, res) => {
     res.json({
       ...waState,
       prefs: normalizePrefs(prefsDoc),
-      environment: IS_VERCEL ? 'vercel' : 'local',
+      environment: RUNTIME_ENVIRONMENT,
       database: mode === 'mongodb-atlas' ? DB_NAME : 'data.json',
       storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
       summary: {
@@ -772,7 +774,9 @@ app.get('/api/whatsapp/pair', async (req, res) => {
 
   res.on('close', () => {
     if (!closed) {
-      handle?.abort().catch(() => {});
+      if (RUNTIME_ENVIRONMENT !== 'render') {
+        handle?.abort().catch(() => {});
+      }
       cleanup();
     }
   });
@@ -1410,8 +1414,9 @@ app.use((req, res) => {
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST || '127.0.0.1';
   wa.init();
-  app.listen(PORT, '127.0.0.1', () => {
+  app.listen(PORT, HOST, () => {
     const rawUri = String(process.env.MONGODB_URI || '').trim();
     const modeLabel = hasMongoUri()
       ? 'MongoDB Atlas'
