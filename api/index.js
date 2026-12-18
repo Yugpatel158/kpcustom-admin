@@ -20,6 +20,18 @@ const HOP_BY_HOP_HEADERS = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+const BACKEND_REQUEST_TIMEOUT_MS = 15000;
+
+function shouldProxyToBackend(req) {
+  const method = String(req.method || 'GET').toUpperCase();
+  const pathname = String(req.url || '/').split('?')[0];
+
+  return (
+    (method === 'POST' &&
+      ['/api/connect', '/api/disconnect', '/api/whatsapp/flush'].includes(pathname)) ||
+    (method === 'GET' && pathname === '/api/whatsapp/pair')
+  );
+}
 
 function proxyToBackend(req, res) {
   let target;
@@ -73,12 +85,25 @@ function proxyToBackend(req, res) {
     }
   );
 
+  upstreamRequest.setTimeout(BACKEND_REQUEST_TIMEOUT_MS, () => {
+    upstreamRequest.destroy(
+      Object.assign(new Error('WhatsApp backend request timed out.'), { code: 'ETIMEDOUT' })
+    );
+  });
+
   upstreamRequest.on('error', (err) => {
     console.error('KPCustom backend proxy failed:', err.message);
     if (!res.headersSent) {
-      res.statusCode = 502;
+      const timedOut = err.code === 'ETIMEDOUT';
+      res.statusCode = timedOut ? 503 : 502;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ error: 'KPCustom backend is unavailable.' }));
+      res.end(
+        JSON.stringify({
+          error: timedOut
+            ? 'WhatsApp service is starting or unavailable. Please try again shortly.'
+            : 'WhatsApp backend is unavailable.',
+        })
+      );
     } else {
       res.destroy(err);
     }
@@ -90,7 +115,7 @@ function proxyToBackend(req, res) {
 module.exports = (req, res) => {
   if (
     process.env.KPCUSTOM_BACKEND_URL &&
-    /^\/api(?:\/|$)/.test(req.url || '')
+    shouldProxyToBackend(req)
   ) {
     return proxyToBackend(req, res);
   }
