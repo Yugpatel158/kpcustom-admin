@@ -254,6 +254,33 @@ async function getCollections() {
   };
 }
 
+async function getSetting(key) {
+  if (!hasMongoUri() && !process.env.VERCEL) {
+    const store = loadJsonStore();
+    return store.settings && typeof store.settings === 'object'
+      ? store.settings[key] || null
+      : null;
+  }
+  const db = await getDb();
+  return db.collection('settings').findOne({ _id: key });
+}
+
+async function setSetting(key, value) {
+  if (!hasMongoUri() && !process.env.VERCEL) {
+    const store = loadJsonStore();
+    if (!store.settings || typeof store.settings !== 'object') store.settings = {};
+    store.settings[key] = { _id: key, ...value };
+    saveJsonStore();
+    return;
+  }
+  const db = await getDb();
+  await db.collection('settings').updateOne(
+    { _id: key },
+    { $set: { ...value } },
+    { upsert: true }
+  );
+}
+
 module.exports = {
   DB_NAME,
   hasMongoUri,
@@ -261,4 +288,6 @@ module.exports = {
   getClientPromise,
   getDb,
   getCollections,
+  getSetting,
+  setSetting,
 };

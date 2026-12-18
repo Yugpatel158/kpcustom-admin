@@ -201,9 +201,10 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       return status;
     }
     const prevClient = client;
+    const wasConnected = status === 'Connected';
     client = null;
     const destroyPrev = prevClient
-      ? prevClient.destroy().catch(() => {})
+      ? Promise.race([prevClient.destroy().catch(() => {}), sleep(8000)])
       : Promise.resolve();
     setState({
       status: 'Starting',
@@ -314,7 +315,13 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
     });
 
     destroyPrev
-      .then(() => (client === c ? c.initialize() : null))
+      .then(() => {
+        if (client !== c) return null;
+        if (forceRestart && !wasConnected) {
+          clearSavedSessionDir();
+        }
+        return c.initialize();
+      })
       .catch((err) => {
         if (client === c) {
           setState({

@@ -181,6 +181,64 @@
             <div class="info-list" id="profileSummary"></div>
           </section>
         </div>
+
+        <section class="studio-card" style="margin-top:24px;">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Account Security</div>
+              <h2>Change administrator password</h2>
+              <p class="card-desc">Enter your current password and confirm your new password twice to update studio login credentials.</p>
+            </div>
+          </div>
+
+          <form id="changePasswordForm" class="entry-form" novalidate>
+            <label class="full">
+              <span>Current password <span style="color:var(--rose);">*</span></span>
+              <div class="password-field">
+                <input id="currentPassword" name="currentPassword" type="password" autocomplete="current-password" placeholder="Enter current password" required>
+                <button type="button" class="icon-btn" data-toggle-pwd="currentPassword" aria-label="Show current password" title="Show password">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <span class="field-error" data-error-for="currentPassword"></span>
+            </label>
+
+            <label>
+              <span>New password <span class="label-hint">(Min 6 characters)</span> <span style="color:var(--rose);">*</span></span>
+              <div class="password-field">
+                <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="Enter new password" required>
+                <button type="button" class="icon-btn" data-toggle-pwd="newPassword" aria-label="Show new password" title="Show password">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <span class="field-error" data-error-for="newPassword"></span>
+            </label>
+
+            <label>
+              <span>Confirm new password <span style="color:var(--rose);">*</span></span>
+              <div class="password-field">
+                <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="6" maxlength="128" placeholder="Re-enter new password" required>
+                <button type="button" class="icon-btn" data-toggle-pwd="confirmPassword" aria-label="Show confirm password" title="Show password">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </button>
+              </div>
+              <span class="field-error" data-error-for="confirmPassword"></span>
+            </label>
+
+            <div class="full" style="display:flex; justify-content:flex-start;">
+              <button id="changePasswordBtn" type="submit" class="btn-primary">Update password</button>
+            </div>
+          </form>
+        </section>
       </main>
     </div>
   </div>

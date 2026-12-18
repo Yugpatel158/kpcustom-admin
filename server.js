@@ -3,7 +3,7 @@ const express = require('express');
 const session = require('express-session');
 const path = require('path');
 const crypto = require('crypto');
-const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections } = require('./db');
+const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections, getSetting, setSetting } = require('./db');
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const VIEWS_DIR = path.join(__dirname, 'views');
@@ -236,8 +236,33 @@ function getClientIp(req) {
   return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 128);
 }
 
-function verifyAdminPassword(candidate) {
-  if (!process.env.ADMIN_PASSWORD || typeof candidate !== 'string' || !candidate) return false;
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyStoredHash(candidate, storedHash) {
+  const parts = String(storedHash || '').split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hex] = parts;
+  if (!salt || !hex) return false;
+  const expected = Buffer.from(hex, 'hex');
+  const actual = crypto.scryptSync(candidate, salt, 64);
+  return expected.length === actual.length && crypto.timingSafeEqual(actual, expected);
+}
+
+async function verifyAdminPassword(candidate) {
+  if (typeof candidate !== 'string' || !candidate) return false;
+  try {
+    const authDoc = await getSetting('auth');
+    if (authDoc && typeof authDoc.passwordHash === 'string' && authDoc.passwordHash) {
+      return verifyStoredHash(candidate, authDoc.passwordHash);
+    }
+  } catch (err) {
+    console.error('Auth settings read error:', formatMongoError(err));
+  }
+  if (!process.env.ADMIN_PASSWORD) return false;
   const candidateHash = crypto.createHash('sha256').update(candidate, 'utf8').digest();
   const expectedHash = crypto.createHash('sha256').update(process.env.ADMIN_PASSWORD, 'utf8').digest();
   return crypto.timingSafeEqual(candidateHash, expectedHash);
@@ -430,6 +455,7 @@ app.get('/api', (req, res) => {
       public: ['GET /api', 'GET /api/health', 'POST /api/login'],
       authenticated: [
         'POST /api/logout',
+        'POST /api/change-password',
         'GET /api/state',
         'POST /api/connect',
         'POST /api/disconnect',
@@ -532,7 +558,7 @@ app.post('/api/login', async (req, res) => {
   }
 
   const password = req.body && typeof req.body.password === 'string' ? req.body.password : '';
-  if (!verifyAdminPassword(password)) {
+  if (!(await verifyAdminPassword(password))) {
     await recordFailedLogin(ip);
     return res.sendStatus(401);
   }
@@ -568,6 +594,48 @@ app.post('/api/logout', (req, res) => {
     });
     res.json({ ok: true });
   });
+});
+
+app.post('/api/change-password', async (req, res) => {
+  if (!HAS_AUTH_CONFIG) {
+    return res.status(503).json({
+      error: `Server environment variables missing (${getMissingEnvNames().join(', ')}).`,
+    });
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+  const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+
+  if (!currentPassword || !newPassword || !confirmPassword) {
+    return res.status(400).json({ error: 'Current password and both new password fields are required.' });
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+  }
+  if (newPassword !== confirmPassword) {
+    return res.status(400).json({ error: 'New password and confirm password do not match.' });
+  }
+  if (newPassword === currentPassword) {
+    return res.status(400).json({ error: 'New password must be different from your current password.' });
+  }
+
+  const ok = await verifyAdminPassword(currentPassword);
+  if (!ok) {
+    return res.status(400).json({ error: 'Current password is incorrect.' });
+  }
+
+  try {
+    await setSetting('auth', {
+      passwordHash: hashPassword(newPassword),
+      updatedAt: new Date().toISOString(),
+    });
+    res.json({ ok: true, message: 'Password updated successfully.' });
+  } catch (err) {
+    const reason = formatMongoError(err);
+    console.error('Change password error:', reason);
+    res.status(500).json({ error: 'Unable to update password.' });
+  }
 });
 
 app.get('/api/state', async (req, res) => {
@@ -636,7 +704,7 @@ app.post('/api/connect', async (req, res) => {
     }
   }
 
-  res.json({ status: wa.connect() });
+  res.json({ status: wa.connect({ forceRestart: true }) });
 });
 
 app.post('/api/disconnect', async (req, res) => {

@@ -2138,6 +2138,71 @@ if ($('profileForm')) {
   });
 }
 
+if ($('changePasswordForm')) {
+  const pwdForm = $('changePasswordForm');
+  pwdForm.querySelectorAll('[data-toggle-pwd]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = $(btn.dataset.togglePwd);
+      if (!input) return;
+      const showing = input.type === 'text';
+      input.type = showing ? 'password' : 'text';
+      btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    });
+  });
+
+  pwdForm.addEventListener('input', (e) => {
+    if (e.target?.name) setFieldError(pwdForm, e.target.name, '');
+  });
+
+  pwdForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const currentPassword = $('currentPassword')?.value || '';
+    const newPassword = $('newPassword')?.value || '';
+    const confirmPassword = $('confirmPassword')?.value || '';
+
+    const errors = {};
+    if (!currentPassword) errors.currentPassword = 'Enter your current password.';
+    if (newPassword.length < 6) {
+      errors.newPassword = 'New password must be at least 6 characters.';
+    } else if (newPassword.length > 128) {
+      errors.newPassword = 'New password cannot exceed 128 characters.';
+    } else if (currentPassword && newPassword === currentPassword) {
+      errors.newPassword = 'New password must be different from your current password.';
+    }
+    if (!confirmPassword) {
+      errors.confirmPassword = 'Re-enter your new password to confirm.';
+    } else if (newPassword !== confirmPassword) {
+      errors.confirmPassword = 'New password and confirmation do not match.';
+    }
+
+    const fields = ['currentPassword', 'newPassword', 'confirmPassword'];
+    fields.forEach((f) => setFieldError(pwdForm, f, errors[f] || ''));
+    const firstInvalid = fields.find((f) => errors[f]);
+    if (firstInvalid) {
+      pwdForm.querySelector(`[name="${firstInvalid}"]`)?.focus();
+      setNotice('Please fix the highlighted password fields.', 'error');
+      return;
+    }
+
+    const btn = $('changePasswordBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('change-password', {
+        currentPassword,
+        newPassword,
+        confirmPassword,
+      });
+      pwdForm.reset();
+      fields.forEach((f) => setFieldError(pwdForm, f, ''));
+      setNotice(res.message || 'Password updated successfully.', 'success');
+    } catch (err) {
+      setNotice(err?.message || 'Unable to update password.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
 if ($('exportBackup')) {
   $('exportBackup').addEventListener('click', () => {
     if (!state) return;
