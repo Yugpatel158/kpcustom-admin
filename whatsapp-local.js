@@ -200,12 +200,11 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
     ) {
       return status;
     }
-    if (client) {
-      try {
-        client.destroy().catch(() => {});
-      } catch {}
-      client = null;
-    }
+    const prevClient = client;
+    client = null;
+    const destroyPrev = prevClient
+      ? prevClient.destroy().catch(() => {})
+      : Promise.resolve();
     setState({
       status: 'Starting',
       qr: null,
@@ -230,16 +229,20 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
 
     c.on('qr', async (value) => {
       if (client === c) {
-        const qrDataUrl = await QR.toDataURL(value, {
-          margin: 1,
-          width: 280,
-          color: { dark: '#0b162c', light: '#ffffff' },
-        });
-        setState({
-          status: 'Scan QR',
-          qr: qrDataUrl,
-          lastError: null,
-        });
+        try {
+          const qrDataUrl = await QR.toDataURL(value, {
+            margin: 1,
+            width: 280,
+            color: { dark: '#0b162c', light: '#ffffff' },
+          });
+          setState({
+            status: 'Scan QR',
+            qr: qrDataUrl,
+            lastError: null,
+          });
+        } catch (err) {
+          logBridgeError('QR generation error', err);
+        }
       }
     });
 
@@ -310,18 +313,20 @@ function createWhatsAppManager({ getCollections, getDb, hasMongoUri, day }) {
       }
     });
 
-    c.initialize().catch((err) => {
-      if (client === c) {
-        setState({
-          status: 'Connection failed',
-          lastError: String(err?.message || err || 'Unable to initialize WhatsApp Web browser session.'),
-          qr: null,
-          account: null,
-        });
-        client = null;
-        c.destroy().catch(() => {});
-      }
-    });
+    destroyPrev
+      .then(() => (client === c ? c.initialize() : null))
+      .catch((err) => {
+        if (client === c) {
+          setState({
+            status: 'Connection failed',
+            lastError: String(err?.message || err || 'Unable to initialize WhatsApp Web browser session.'),
+            qr: null,
+            account: null,
+          });
+          client = null;
+          c.destroy().catch(() => {});
+        }
+      });
 
     return status;
   }

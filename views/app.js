@@ -902,11 +902,12 @@ function renderWhatsAppPage() {
       }
     }
 
+    if ($('waIdleSteps')) $('waIdleSteps').hidden = isWorkerOffline;
     if ($('waIdleTitle') && $('waIdleCopy')) {
       if (isWorkerOffline) {
         $('waIdleTitle').textContent = 'Studio WhatsApp worker is offline';
         $('waIdleCopy').textContent =
-          'Cloud deployment stores all queued messages in MongoDB Atlas. Start "npm start" or "npm run worker" on your studio PC (or Node host), then scan the QR code here.';
+          'Start "npm start" or "npm run worker" on your studio PC (or Node host) using the same MONGODB_URI as Vercel, then link WhatsApp via QR here.';
       } else if (meta.tone === 'error') {
         $('waIdleTitle').textContent = 'WhatsApp pairing needs attention';
         $('waIdleCopy').textContent = 'The previous WhatsApp Web session could not be restored. Scan a new QR code to link again.';
