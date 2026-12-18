@@ -24,7 +24,9 @@ const HOP_BY_HOP_HEADERS = new Set([
 function proxyToBackend(req, res) {
   let target;
   try {
-    const backend = new URL(process.env.KPCUSTOM_BACKEND_URL);
+    const backendUrl = String(process.env.KPCUSTOM_BACKEND_URL || '').trim();
+    if (!backendUrl) throw new Error('KPCUSTOM_BACKEND_URL is not configured.');
+    const backend = new URL(backendUrl);
     if (backend.protocol !== 'https:' || backend.pathname !== '/' || backend.search || backend.hash) {
       throw new Error('KPCUSTOM_BACKEND_URL must be an HTTPS origin without a path.');
     }
@@ -49,6 +51,13 @@ function proxyToBackend(req, res) {
   headers.host = target.host;
   headers['x-forwarded-host'] = req.headers.host || '';
   headers['x-forwarded-proto'] = 'https';
+  headers['accept-encoding'] = 'identity';
+  headers['x-forwarded-for'] = [
+    req.headers['x-forwarded-for'],
+    req.socket?.remoteAddress,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   const upstreamRequest = https.request(
     target,

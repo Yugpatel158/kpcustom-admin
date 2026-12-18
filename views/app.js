@@ -2126,7 +2126,7 @@ if ($('connect')) {
     $('connect').disabled = true;
     closeWaPairStream();
 
-    if (typeof EventSource === 'function') {
+    if (typeof EventSource === 'function' && state?.environment !== 'vercel') {
       if (state) {
         state.status = 'Starting';
         state.qr = null;
