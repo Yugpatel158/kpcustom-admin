@@ -1703,6 +1703,50 @@ textarea {
   box-shadow: none;
 }
 
+.customer-export-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.customer-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.customer-month-picker {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  white-space: nowrap;
+  gap: 9px;
+  padding: 4px 11px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-surface-soft);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.customer-month-picker input[type="month"] {
+  width: 145px;
+  min-height: 30px;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  box-shadow: none;
+}
+
 .records-list {
   display: flex;
   flex-direction: column;
@@ -3247,6 +3291,23 @@ textarea {
   .message-date-picker input[type="date"] {
     width: auto;
     min-width: 130px;
+  }
+  .customer-export-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .customer-export-actions {
+    width: 100%;
+  }
+  .customer-month-picker {
+    width: 100%;
+  }
+  .customer-month-picker input[type="month"] {
+    width: auto;
+    min-width: 130px;
+  }
+  .customer-export-actions .secondary {
+    flex: 1 1 140px;
   }
   .quick-actions,
   .entry-form,

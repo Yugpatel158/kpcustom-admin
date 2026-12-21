@@ -1868,6 +1868,107 @@ if ($('customersPagination')) {
   });
 }
 
+function getDefaultExportMonth() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+    }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    if (map.year && map.month) return `${map.year}-${map.month}`;
+  } catch {}
+  return new Date().toISOString().slice(0, 7);
+}
+
+function extractDownloadFilename(contentDisposition, fallback) {
+  const m = String(contentDisposition || '').match(/filename="([^"]+)"/i);
+  return m ? m[1] : fallback;
+}
+
+async function downloadCustomersExcel(scope, btn) {
+  const monthInput = $('customerExportMonth');
+  const monthVal = (monthInput?.value || getDefaultExportMonth()).trim();
+  if (scope === 'month' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthVal)) {
+    setNotice('Select a valid month before downloading the monthly Excel file.', 'error');
+    return;
+  }
+
+  const params = new URLSearchParams({ scope });
+  if (scope === 'month') params.set('month', monthVal);
+
+  const originalHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Preparing Excel...';
+  }
+
+  try {
+    const res = await fetch('/api/customers/export?' + params.toString(), {
+      credentials: 'same-origin',
+      headers: { 'X-KP-Request': '1' },
+    });
+    if (res.status === 401) {
+      const nextPath = location.pathname === '/' ? '' : '?next=' + encodeURIComponent(location.pathname);
+      location.replace('/' + nextPath);
+      return;
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Export failed (${res.status})`);
+    }
+
+    const blob = await res.blob();
+    const fallbackName =
+      scope === 'month'
+        ? `KPCustom-Customers-${monthVal}.xlsx`
+        : 'KPCustom-Customers-Till-Now.xlsx';
+    const fileName = extractDownloadFilename(res.headers.get('Content-Disposition'), fallbackName);
+    const exportCount = Number(res.headers.get('X-Export-Count'));
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      a.remove();
+    }, 1500);
+
+    const countText = Number.isFinite(exportCount)
+      ? `${exportCount} customer${exportCount === 1 ? '' : 's'}`
+      : 'customers';
+    const label = scope === 'month' ? `Monthly Excel (${monthVal})` : 'Till Now Excel';
+    setNotice(`Downloaded ${label} — ${countText}.`, 'success');
+  } catch (err) {
+    setNotice(err.message || 'Unable to download Excel file.', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = originalHtml;
+    }
+  }
+}
+
+if ($('customerExportMonth') && !$('customerExportMonth').value) {
+  $('customerExportMonth').value = getDefaultExportMonth();
+}
+
+if ($('exportMonthlyBtn')) {
+  $('exportMonthlyBtn').addEventListener('click', () => {
+    downloadCustomersExcel('month', $('exportMonthlyBtn'));
+  });
+}
+
+if ($('exportAllBtn')) {
+  $('exportAllBtn').addEventListener('click', () => {
+    downloadCustomersExcel('all', $('exportAllBtn'));
+  });
+}
+
 function openEditCustomerModal(job) {
   const modal = $('editCustomerModal');
   const form = $('editCustomerForm');

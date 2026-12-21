@@ -5,6 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections, getSetting, setSetting } = require('./db');
 const { createWhatsAppManager } = require('./whatsapp-local');
+const { buildXlsxWorkbook } = require('./lib/xlsx');
 
 let waitUntil = () => {};
 try {
@@ -459,6 +460,7 @@ app.get('/api', (req, res) => {
         'POST /api/change-password',
         'POST /api/prefs',
         'GET /api/state',
+        'GET /api/customers/export',
         'POST /api/connect',
         'POST /api/disconnect',
         'POST /api/whatsapp/flush',
@@ -694,6 +696,196 @@ app.get('/api/state', async (req, res) => {
     const reason = formatMongoError(err);
     console.error('State load error:', reason);
     res.status(500).json({ error: reason });
+  }
+});
+
+const EXPORT_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function toIstDateString(isoOrDate) {
+  const dt = new Date(isoOrDate);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(dt);
+}
+
+function toIstDateTimeString(isoOrDate) {
+  const dt = new Date(isoOrDate);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(dt);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}`;
+}
+
+function formatMonthLabel(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'UTC',
+    month: 'long',
+    year: 'numeric',
+  }).format(new Date(Date.UTC(y, m - 1, 1)));
+}
+
+function formatPhoneForExport(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+  }
+  return String(rawPhone || '');
+}
+
+function getCustomerExportDate(job) {
+  if (job?.date && ISO_DATE_RE.test(job.date)) return job.date;
+  return toIstDateString(job?.createdAt);
+}
+
+app.get('/api/customers/export', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  const scope = String(req.query.scope || 'all').trim().toLowerCase();
+  if (scope !== 'all' && scope !== 'month') {
+    return res.status(400).json({ error: 'Invalid export scope. Use "month" or "all".' });
+  }
+
+  const todayIst = day();
+  const targetMonth = String(req.query.month || todayIst.slice(0, 7)).trim();
+  if (scope === 'month' && !EXPORT_MONTH_RE.test(targetMonth)) {
+    return res.status(400).json({ error: 'Invalid month format. Expected YYYY-MM.' });
+  }
+
+  try {
+    const { jobs } = await getCollections();
+    const allJobs = await jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray();
+    const scoped =
+      scope === 'month'
+        ? allJobs.filter((j) => getCustomerExportDate(j).startsWith(targetMonth))
+        : allJobs;
+
+    const ordered = scoped.slice().sort((a, b) => {
+      const da = getCustomerExportDate(a);
+      const dbDate = getCustomerExportDate(b);
+      if (dbDate !== da) return dbDate.localeCompare(da);
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+
+    const columns = [
+      { header: 'Sr. No.' },
+      { header: 'Customer Name' },
+      { header: 'Mobile Number' },
+      { header: 'Vehicle Model' },
+      { header: 'Registration Plate' },
+      { header: 'Service' },
+      { header: 'Completion Date' },
+      { header: 'Care Tenure' },
+      { header: 'Coverage End Date' },
+      { header: 'WhatsApp Status' },
+      { header: 'Maintenance Completed' },
+      { header: 'Additional Work Count' },
+      { header: 'Studio Note', wrap: true },
+      { header: 'Registered On (IST)' },
+    ];
+
+    const serviceCounts = new Map();
+    let activeWaCount = 0;
+    let optedOutCount = 0;
+    let tenure5Count = 0;
+    let tenure3Count = 0;
+    let tenure0Count = 0;
+
+    const rows = ordered.map((j, idx) => {
+      const years = Number(j.years) || 0;
+      const startDate = getCustomerExportDate(j);
+      const endDate = startDate && years > 0 ? anniversary(startDate, years) : '-';
+      const maintList = Array.isArray(j.maintenance) ? j.maintenance : [];
+      const doneMaint = maintList.filter((m) => m.completed).length;
+      const maintProgress = maintList.length ? `${doneMaint} / ${maintList.length}` : '-';
+      const extraWorkCount = Array.isArray(j.workHistory) ? j.workHistory.length : 0;
+      const serviceLabel = SERVICE_LABELS[j.service] || String(j.service || '');
+      const tenureLabel = years === 0 ? 'No annual maintenance' : `${years} Years`;
+
+      serviceCounts.set(serviceLabel, (serviceCounts.get(serviceLabel) || 0) + 1);
+      if (j.consent) activeWaCount += 1;
+      else optedOutCount += 1;
+      if (years === 5) tenure5Count += 1;
+      else if (years === 3) tenure3Count += 1;
+      else tenure0Count += 1;
+
+      return [
+        idx + 1,
+        j.name || '',
+        formatPhoneForExport(j.phone),
+        j.vehicle || '',
+        j.plate || '',
+        serviceLabel,
+        startDate || '',
+        tenureLabel,
+        endDate,
+        j.consent ? 'WhatsApp Active' : 'Opted Out',
+        maintProgress,
+        extraWorkCount,
+        j.customMessage || '',
+        toIstDateTimeString(j.createdAt),
+      ];
+    });
+
+    const scopeLabel =
+      scope === 'month' ? `Monthly (${formatMonthLabel(targetMonth)})` : `Till Now (All Time up to ${todayIst})`;
+
+    const summaryRows = [
+      ['Report Scope', scopeLabel],
+      ['Generated At (IST)', toIstDateTimeString(new Date().toISOString())],
+      ['Total Customers Exported', ordered.length],
+      ['WhatsApp Active', activeWaCount],
+      ['Opted Out', optedOutCount],
+      ['5 Years Tenure', tenure5Count],
+      ['3 Years Tenure', tenure3Count],
+      ['No Annual Maintenance', tenure0Count],
+      ['', ''],
+      ['Service Breakdown', 'Customers'],
+      ...[...serviceCounts.entries()].sort((a, b) => b[1] - a[1]),
+    ];
+
+    const workbookBuf = buildXlsxWorkbook([
+      { name: 'Customers', columns, rows, autoFilter: true },
+      {
+        name: 'Summary',
+        columns: [{ header: 'Metric' }, { header: 'Value' }],
+        rows: summaryRows,
+        autoFilter: false,
+      },
+    ]);
+
+    const fileName =
+      scope === 'month'
+        ? `KPCustom-Customers-${targetMonth}.xlsx`
+        : `KPCustom-Customers-Till-Now-${todayIst}.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-Export-Count', String(ordered.length));
+    res.setHeader('X-Export-Scope', scope);
+    res.setHeader('Content-Length', String(workbookBuf.length));
+    res.send(workbookBuf);
+  } catch (err) {
+    const reason = formatMongoError(err);
+    console.error('Customer export error:', reason);
+    res.status(500).json({ error: reason || 'Unable to export customer spreadsheet.' });
   }
 });
 

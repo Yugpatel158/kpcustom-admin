@@ -163,6 +163,24 @@
                 <button type="button" class="chip-btn" data-cust-tenure="0">No Annual Maintenance</button>
               </div>
             </div>
+
+            <div class="customer-export-bar" aria-label="Download customer Excel reports">
+              <span class="message-date-label">Download Excel</span>
+              <div class="customer-export-actions">
+                <label class="customer-month-picker" for="customerExportMonth">
+                  <span>Month</span>
+                  <input id="customerExportMonth" type="month" aria-label="Select month for Excel export">
+                </label>
+                <button type="button" id="exportMonthlyBtn" class="secondary sm">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Monthly Excel
+                </button>
+                <button type="button" id="exportAllBtn" class="secondary sm">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Till Now Excel
+                </button>
+              </div>
+            </div>
           </div>
 
           <div id="customerCountMeta" class="directory-meta-bar"></div>
