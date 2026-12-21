@@ -114,6 +114,7 @@ function proxyToBackend(req, res) {
 
 module.exports = (req, res) => {
   if (
+    process.env.KPCUSTOM_PROXY_ENABLED === '1' &&
     process.env.KPCUSTOM_BACKEND_URL &&
     shouldProxyToBackend(req)
   ) {
