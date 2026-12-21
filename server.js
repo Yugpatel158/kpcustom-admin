@@ -383,11 +383,23 @@ function setNoStore(res) {
   res.setHeader('Pragma', 'no-cache');
 }
 
+function isAbortedRequestError(err, res) {
+  if (err && (err.code === 'ECONNABORTED' || err.code === 'ERR_STREAM_PREMATURE_CLOSE')) {
+    return true;
+  }
+  if (err && /request aborted/i.test(String(err.message || ''))) {
+    return true;
+  }
+  return Boolean(res.destroyed || res.writableEnded || res.req?.aborted);
+}
+
 function sendNoStoreFile(res, filePath) {
+  if (res.destroyed || res.writableEnded || res.req?.aborted) return;
   setNoStore(res);
   res.sendFile(filePath, (err) => {
-    if (err && !res.headersSent) {
-      console.error('Error sending file:', filePath, err.message);
+    if (!err || isAbortedRequestError(err, res)) return;
+    console.error('Error sending file:', filePath, err.message);
+    if (!res.headersSent && !res.writableEnded) {
       res.status(500).send('Unable to load studio page.');
     }
   });
@@ -1570,7 +1582,7 @@ app.get('/app.js', (req, res) => {
   if (!isAdmin(req)) {
     return res.status(401).type('application/javascript').send('// Authentication required');
   }
-  res.sendFile(path.join(VIEWS_DIR, 'app.js'));
+  sendNoStoreFile(res, path.join(VIEWS_DIR, 'app.js'));
 });
 
 app.get(
