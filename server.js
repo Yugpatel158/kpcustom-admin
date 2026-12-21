@@ -733,6 +733,7 @@ app.get('/api/whatsapp/pair', async (req, res) => {
     }
   };
 
+  const pairingStartedAt = Date.now();
   try {
     handle = await wa.startPairingStream({
       onUpdate: (event, payload) => {
@@ -755,8 +756,14 @@ app.get('/api/whatsapp/pair', async (req, res) => {
     } catch {}
     if (IS_VERCEL && hasMongoUri()) {
       try {
-        const remote = await getRemoteWaState();
-        if (remote.status === 'Disconnected' && remote.lastError === null) {
+        const db = await getDb();
+        const doc = await db.collection('wa_bridge').findOne({ _id: 'state' });
+        const docTime = doc?.updatedAt ? new Date(doc.updatedAt).getTime() : 0;
+        if (
+          doc?.status === 'Disconnected' &&
+          doc?.lastError == null &&
+          docTime > pairingStartedAt
+        ) {
           await handle?.abort();
           cleanup();
         }

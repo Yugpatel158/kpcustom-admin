@@ -2178,6 +2178,7 @@ if ($('connect')) {
       es.addEventListener('connected', async (ev) => {
         const d = parsePayload(ev);
         closeWaPairStream();
+        lastAutoFlushAt = Date.now();
         if (state) {
           state.status = 'Connected';
           state.qr = null;

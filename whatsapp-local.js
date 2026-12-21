@@ -22,6 +22,12 @@ function extractPhoneFromJid(jid) {
   return /^[1-9]\d{6,14}$/.test(raw) ? raw : '';
 }
 
+function hasRegisteredCreds(credsOrDoc) {
+  if (!credsOrDoc) return false;
+  if (credsOrDoc.registered === true) return true;
+  return Boolean(credsOrDoc.me?.id && (credsOrDoc.account || credsOrDoc.me?.lid));
+}
+
 function accountFromUser(user, fallbackUser) {
   const primary = user || {};
   const fallback = fallbackUser || {};
@@ -176,13 +182,15 @@ function createWhatsAppManager({
 
       const saveCreds = () =>
         queueAuthWrite(async () => {
+          const isRegistered = hasRegisteredCreds(creds);
+          if (isRegistered) creds.registered = true;
           const freshDb = await getDb();
           await freshDb.collection('wa_auth').updateOne(
             { _id: 'creds' },
             {
               $set: {
                 data: JSON.stringify(creds, BufferJSON.replacer),
-                registered: Boolean(creds?.registered),
+                registered: isRegistered,
                 me: creds?.me || null,
                 updatedAt: new Date(),
               },
@@ -284,10 +292,12 @@ function createWhatsAppManager({
     const persistLocal = () =>
       queueAuthWrite(async () => {
         if (!setSetting) return;
+        const isRegistered = hasRegisteredCreds(store.creds);
+        if (isRegistered) store.creds.registered = true;
         await setSetting('wa_auth', {
           creds: JSON.stringify(store.creds, BufferJSON.replacer),
           keys: JSON.stringify(store.keys, BufferJSON.replacer),
-          registered: Boolean(store.creds?.registered),
+          registered: isRegistered,
           me: store.creds?.me || null,
           updatedAt: new Date().toISOString(),
         });
@@ -353,7 +363,7 @@ function createWhatsAppManager({
           { projection: { registered: 1, me: 1 } }
         );
         return {
-          registered: Boolean(doc?.registered),
+          registered: Boolean(doc?.registered || doc?.me?.id),
           account: accountFromUser(doc?.me),
         };
       } catch (err) {
@@ -363,7 +373,7 @@ function createWhatsAppManager({
     }
     const existing = getSetting ? await getSetting('wa_auth') : null;
     return {
-      registered: Boolean(existing?.registered),
+      registered: Boolean(existing?.registered || existing?.me?.id),
       account: accountFromUser(existing?.me),
     };
   }
@@ -404,7 +414,7 @@ function createWhatsAppManager({
         };
       }
 
-      const isRegistered = Boolean(credsDoc?.registered);
+      const isRegistered = Boolean(credsDoc?.registered || credsDoc?.me?.id);
       if (isRegistered && bridgeStatus !== 'Disconnected' && bridgeStatus !== 'Authentication failed') {
         const fromState = stateDoc?.account || {};
         const fromCreds = accountFromUser(credsDoc?.me) || {};
@@ -632,6 +642,7 @@ function createWhatsAppManager({
         }
 
         if (connection === 'open') {
+          state.creds.registered = true;
           if (isVercel) {
             emitUpdate('status', { status: 'Syncing session' });
             await setState({
@@ -647,6 +658,7 @@ function createWhatsAppManager({
             // A freshly linked device still has to upload pre-keys and sync app state.
             // Closing the socket too early leaves WhatsApp with incomplete keys.
             await sleep(freshPairing ? 10000 : 2000);
+            state.creds.registered = true;
             await saveCreds();
             await rt.authWriteChain.catch(() => {});
           }
@@ -670,6 +682,7 @@ function createWhatsAppManager({
             // Flush any due pending messages on this already-open socket before closing it.
             await flushOpenSocket(sock).catch(() => {});
             closeCurrentSocket();
+            await releaseSocketLock();
           }
           emitUpdate('connected', openPayload);
           finishAll(openPayload);
@@ -696,6 +709,7 @@ function createWhatsAppManager({
 
           if (statusCode === DisconnectReason.loggedOut) {
             closeCurrentSocket();
+            await releaseSocketLock();
             await clearAuthState();
             await setState({
               status: 'Disconnected',
@@ -710,7 +724,9 @@ function createWhatsAppManager({
           }
 
           closeCurrentSocket();
-          if (state.creds?.registered) {
+          if (hasRegisteredCreds(state.creds)) {
+            state.creds.registered = true;
+            await saveCreds();
             if (!isVercel) {
               await setState({
                 status: 'Syncing session',
@@ -725,6 +741,7 @@ function createWhatsAppManager({
               }, 3000);
               rt.reconnectTimer.unref?.();
             } else {
+              await releaseSocketLock();
               const account = accountFromUser(sock.user, state.creds?.me) || rt.account;
               await setState({
                 status: 'Connected',
@@ -781,6 +798,7 @@ function createWhatsAppManager({
 
   async function startPairingStream({ onUpdate } = {}) {
     closeCurrentSocket();
+    await acquireSocketLock(130000);
     await clearAuthState();
     await setState({
       status: 'Starting',
@@ -799,6 +817,7 @@ function createWhatsAppManager({
       abort: async () => {
         rt.generation += 1;
         closeCurrentSocket();
+        await releaseSocketLock();
         const meta = await getPersistedSessionMeta();
         if (!meta.registered && rt.status !== 'Connected') {
           await setState({
@@ -868,7 +887,7 @@ function createWhatsAppManager({
       loadAuthState(),
       resolveWaVersion(baileys),
     ]);
-    if (!state.creds?.registered || rt.generation !== myGen) return null;
+    if (!hasRegisteredCreds(state.creds) || rt.generation !== myGen) return null;
 
     closeCurrentSocket();
     return new Promise((resolve) => {
@@ -914,6 +933,7 @@ function createWhatsAppManager({
         sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
           if (rt.generation !== myGen || rt.sock !== sock) return;
           if (connection === 'open') {
+            state.creds.registered = true;
             await saveCreds();
             const account = accountFromUser(sock.user, state.creds?.me);
             await setState({
