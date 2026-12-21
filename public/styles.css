@@ -46,8 +46,9 @@
   --cerulean-bg: #f0f9ff;
   --cerulean-border: #bae6fd;
 
-  --font-display: 'Syne', 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
-  --font-body: 'Space Grotesk', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-editorial: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --font-display: 'Outfit', 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
   --radius-sm: 10px;
@@ -91,7 +92,10 @@ body {
   color: var(--text-primary);
   font-family: var(--font-body);
   font-size: 14.5px;
-  line-height: 1.6;
+  line-height: 1.62;
+  letter-spacing: -0.006em;
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
   overflow-x: clip;
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -180,10 +184,10 @@ body {
 }
 
 .brand-name {
-  font-family: 'Unbounded', var(--font-display);
-  font-weight: 800;
-  font-size: 16.5px;
-  letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: -0.02em;
   display: inline-flex;
   align-items: baseline;
   gap: 1px;
@@ -193,8 +197,8 @@ body {
 }
 
 .brand-name span {
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   background: linear-gradient(135deg, #f8fbff 0%, #bfd9ff 52%, #7fb2ff 100%);
   -webkit-background-clip: text;
   background-clip: text;
@@ -204,12 +208,12 @@ body {
 .brand-sub {
   display: block;
   font-family: var(--font-body);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 600;
   color: #8ea5c8;
-  letter-spacing: 0.26em;
+  letter-spacing: 0.28em;
   text-transform: uppercase;
-  margin-top: 5px;
+  margin-top: 4px;
 }
 
 .side-nav {
@@ -640,18 +644,19 @@ body {
 }
 
 .page-hero h1 {
-  font-family: var(--font-display);
-  font-size: clamp(1.65rem, 2.4vw, 2.05rem);
-  font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: -0.025em;
-  margin: 8px 0 5px;
+  font-family: var(--font-editorial);
+  font-size: clamp(1.95rem, 2.75vw, 2.45rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.012em;
+  margin: 10px 0 6px;
   color: var(--text-primary);
 }
 
 .page-hero p {
   margin: 0;
-  font-size: 14px;
+  font-size: 14.25px;
+  line-height: 1.62;
   color: var(--text-secondary);
   max-width: 58ch;
 }
@@ -672,7 +677,7 @@ body {
 
 .wa-page-hero h1 {
   color: #ffffff;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.012em;
 }
 
 .wa-page-hero p {
@@ -1033,9 +1038,9 @@ textarea {
 
 .card-header h2 {
   font-family: var(--font-display);
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-size: 18.5px;
+  font-weight: 600;
+  letter-spacing: -0.018em;
   line-height: 1.2;
   margin: 0;
 }
@@ -1125,9 +1130,10 @@ textarea {
 
 .stat-value {
   font-family: var(--font-display);
-  font-size: 32px;
-  font-weight: 700;
+  font-size: 33px;
+  font-weight: 600;
   line-height: 1.08;
+  letter-spacing: -0.022em;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
@@ -1271,15 +1277,18 @@ textarea {
 }
 
 .login-headline {
-  font-family: var(--font-display);
-  font-size: clamp(1.9rem, 3vw, 2.6rem);
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.025em;
+  font-family: var(--font-editorial);
+  font-size: clamp(2.15rem, 3.4vw, 2.95rem);
+  font-weight: 600;
+  line-height: 1.06;
+  letter-spacing: -0.012em;
   margin: 18px 0 12px;
 }
 
 .login-headline .accent-text {
+  font-style: italic;
+  font-weight: 700;
+  padding-right: 0.08em;
   background: linear-gradient(120deg, #dbeafe, #60a5fa, #dbeafe);
   background-size: 200% auto;
   -webkit-background-clip: text;
@@ -1358,10 +1367,11 @@ textarea {
 }
 
 .login-panel h1 {
-  font-family: var(--font-display);
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-family: var(--font-editorial);
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.1;
   margin: 0 0 6px;
 }
 
@@ -2611,6 +2621,7 @@ textarea {
 .mono-meta {
   font-family: var(--font-mono);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
