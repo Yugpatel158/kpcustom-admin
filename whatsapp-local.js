@@ -632,6 +632,15 @@ function createWhatsAppManager({
         }
 
         if (connection === 'open') {
+          if (isVercel) {
+            emitUpdate('status', { status: 'Syncing session' });
+            await setState({
+              status: 'Syncing session',
+              qr: null,
+              qrGeneratedAt: null,
+              lastError: null,
+            });
+          }
           await saveCreds();
           if (isVercel) {
             // Give Baileys a brief window after handshake so initial key sync & profile name settle.
@@ -1141,7 +1150,7 @@ function createWhatsAppManager({
     if (!s && isVercel) {
       const meta = await getPersistedSessionMeta();
       if (meta.registered) {
-        s = await ensureConnected(5000).catch(() => null);
+        s = await ensureConnected(8000).catch(() => null);
       }
     }
     if (s) {
