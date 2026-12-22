@@ -30,6 +30,13 @@ let customerServiceFilter = 'ALL';
 let customerTenureFilter = 'ALL';
 let customerPage = 1;
 const CUSTOMERS_PER_PAGE = 25;
+let maintenancePage = 1;
+const MAINTENANCE_PER_PAGE = 20;
+let messagePage = 1;
+const MESSAGES_PER_PAGE = 40;
+let lastDataVersion = '';
+let statusPollInFlight = false;
+const searchDebounceTimers = {};
 let noticeTimer = null;
 
 const esc = (s) =>
@@ -289,6 +296,9 @@ function formatNotificationDate(value) {
 }
 
 function getHeaderNotifications() {
+  if (Array.isArray(state?.notifications)) {
+    return state.notifications;
+  }
   const today = todayIST();
   const messages = state?.messages || [];
   const notifications = [];
@@ -453,34 +463,44 @@ function getThisWeekRangeIST() {
 }
 
 function renderOverview() {
+  const ov = state?.overview;
   const jobs = state.jobs || [];
   const messages = getQueueMessages();
-  const pendingCount = messages.filter((m) => m.status === 'pending').length;
-  const sentCount = messages.filter((m) => m.status === 'sent').length;
-  const reviewCount = messages.filter((m) => m.status === 'review').length;
+  const jobStats = state?.stats?.jobs;
+  const msgStats = state?.stats?.messages;
 
-  const week = getThisWeekRangeIST();
-  const weekVisits = [];
-  jobs.forEach((j) => {
-    (j.maintenance || []).forEach((m, idx) => {
-      if (m.due >= week.start && m.due <= week.end) {
-        weekVisits.push({ job: j, milestone: m, yearNum: idx + 1 });
-      }
-    });
-  });
-  weekVisits.sort((a, b) => String(a.milestone.due).localeCompare(String(b.milestone.due)));
+  const totalCustomers = jobStats ? jobStats.total : jobs.length;
+  const pendingCount = msgStats ? msgStats.queuePending : messages.filter((m) => m.status === 'pending').length;
+  const sentCount = msgStats ? msgStats.queueSent : messages.filter((m) => m.status === 'sent').length;
+  const reviewCount = msgStats ? msgStats.queueReview : messages.filter((m) => m.status === 'review').length;
 
-  const weekTotal = weekVisits.length;
-  const weekPending = weekVisits.filter((v) => !v.milestone.completed).length;
-  const weekDone = weekTotal - weekPending;
+  const week = ov?.week || getThisWeekRangeIST();
+  const weekVisits = ov?.weekVisits
+    ? ov.weekVisits
+    : (() => {
+        const list = [];
+        jobs.forEach((j) => {
+          (j.maintenance || []).forEach((m, idx) => {
+            if (m.due >= week.start && m.due <= week.end) {
+              list.push({ job: j, milestone: m, yearNum: idx + 1 });
+            }
+          });
+        });
+        list.sort((a, b) => String(a.milestone.due).localeCompare(String(b.milestone.due)));
+        return list;
+      })();
 
-  const ppfCount = jobs.filter((j) => j.service === 'PPF').length;
-  const wrapCount = jobs.filter((j) => j.service === 'Wrap').length;
-  const coatCount = jobs.filter((j) => j.service === 'Coating').length;
-  const oneTimeCount = jobs.filter((j) => Number(j.years) === 0).length;
-  const otherTenuredCount = jobs.filter(
-    (j) => !['PPF', 'Wrap', 'Coating'].includes(j.service) && Number(j.years) > 0
-  ).length;
+  const weekTotal = ov ? ov.weekTotal : weekVisits.length;
+  const weekPending = ov ? ov.weekPending : weekVisits.filter((v) => !v.milestone.completed).length;
+  const weekDone = ov ? ov.weekDone : weekTotal - weekPending;
+
+  const ppfCount = jobStats ? jobStats.ppf : jobs.filter((j) => j.service === 'PPF').length;
+  const wrapCount = jobStats ? jobStats.wrap : jobs.filter((j) => j.service === 'Wrap').length;
+  const coatCount = jobStats ? jobStats.coat : jobs.filter((j) => j.service === 'Coating').length;
+  const oneTimeCount = jobStats ? jobStats.oneTime : jobs.filter((j) => Number(j.years) === 0).length;
+  const otherTenuredCount = jobStats
+    ? jobStats.otherTenured
+    : jobs.filter((j) => !['PPF', 'Wrap', 'Coating'].includes(j.service) && Number(j.years) > 0).length;
 
   if ($('weekRangeLabel')) {
     $('weekRangeLabel').textContent = `Inspections due between ${week.start} and ${week.end} (${weekTotal} total · ${weekPending} pending).`;
@@ -495,7 +515,7 @@ function renderOverview() {
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L20 6v6c0 5.2-3.4 9.2-8 10-4.6-.8-8-4.8-8-10V6l8-4z"/></svg>
           </span>
         </div>
-        <div class="stat-value">${jobs.length}</div>
+        <div class="stat-value">${totalCustomers}</div>
         <div class="stat-foot">${ppfCount} PPF · ${wrapCount} Vinyl Wraps · ${coatCount} Graphene Coating · ${otherTenuredCount} other tenured · ${oneTimeCount} no-tenure</div>
       </div>
 
@@ -566,7 +586,7 @@ function renderOverview() {
   }
 
   if ($('overviewJobs')) {
-    const latest = jobs.slice(-3).reverse();
+    const latest = ov?.latestJobs ? ov.latestJobs : jobs.slice(-3).reverse();
     $('overviewJobs').innerHTML = latest.length
       ? latest
           .map((j) => {
@@ -592,7 +612,7 @@ function renderOverview() {
   }
 
   if ($('overviewMessages')) {
-    const latestMsgs = messages.slice(-3).reverse();
+    const latestMsgs = ov?.latestMessages ? ov.latestMessages : messages.slice(-3).reverse();
     $('overviewMessages').innerHTML = latestMsgs.length
       ? latestMsgs
           .map((m) => {
@@ -713,33 +733,77 @@ function renderMaintenance() {
   const container = $('jobs');
   if (!container) return;
 
-  const scheduledJobs = (state.jobs || []).filter((job) => Number(job.years) > 0);
-  const q = ($('search')?.value || '').trim().toLowerCase();
-  const filtered = scheduledJobs.filter((j) => {
-    const matchesQuery =
-      !q || [j.name, j.vehicle, j.plate, j.phone, formatPhoneDisplay(j.phone)].join(' ').toLowerCase().includes(q);
-    const matchesService = serviceFilter === 'ALL' || j.service === serviceFilter;
-    const list = j.maintenance || [];
-    const matchesStatus =
-      maintenanceStatusFilter === 'ALL' ||
-      (maintenanceStatusFilter === 'COMPLETED' && list.some((m) => m.completed)) ||
-      (maintenanceStatusFilter === 'PENDING' && list.some((m) => !m.completed));
-    return matchesQuery && matchesService && matchesStatus;
-  });
+  const isServerPaged = Boolean(state?.pagination);
+  const metaEl = $('maintenanceCountMeta');
+  const pagEl = $('maintenancePagination');
+  const totalScheduled = state?.stats?.jobs
+    ? Math.max(0, (state.stats.jobs.total || 0) - (state.stats.jobs.oneTime || 0))
+    : (state.jobs || []).filter((job) => Number(job.years) > 0).length;
 
-  if (!filtered.length) {
+  let ordered;
+  let totalFiltered;
+  let totalPages;
+  let pageItems;
+  let startNum;
+  let endNum;
+
+  if (isServerPaged) {
+    pageItems = state.jobs || [];
+    totalFiltered = state.pagination.total || 0;
+    totalPages = state.pagination.totalPages || 1;
+    maintenancePage = state.pagination.page || 1;
+    startNum = totalFiltered ? (maintenancePage - 1) * state.pagination.limit + 1 : 0;
+    endNum = totalFiltered ? startNum + pageItems.length - 1 : 0;
+  } else {
+    const scheduledJobs = (state.jobs || []).filter((job) => Number(job.years) > 0);
+    const q = ($('search')?.value || '').trim().toLowerCase();
+    const filtered = scheduledJobs.filter((j) => {
+      const matchesQuery =
+        !q || [j.name, j.vehicle, j.plate, j.phone, formatPhoneDisplay(j.phone)].join(' ').toLowerCase().includes(q);
+      const matchesService = serviceFilter === 'ALL' || j.service === serviceFilter;
+      const list = j.maintenance || [];
+      const matchesStatus =
+        maintenanceStatusFilter === 'ALL' ||
+        (maintenanceStatusFilter === 'COMPLETED' && list.some((m) => m.completed)) ||
+        (maintenanceStatusFilter === 'PENDING' && list.some((m) => !m.completed));
+      return matchesQuery && matchesService && matchesStatus;
+    });
+    ordered = filtered.slice().reverse();
+    totalFiltered = ordered.length;
+    totalPages = Math.max(1, Math.ceil(totalFiltered / MAINTENANCE_PER_PAGE));
+    if (maintenancePage > totalPages) maintenancePage = totalPages;
+    if (maintenancePage < 1) maintenancePage = 1;
+    const startIdx = (maintenancePage - 1) * MAINTENANCE_PER_PAGE;
+    pageItems = ordered.slice(startIdx, startIdx + MAINTENANCE_PER_PAGE);
+    startNum = totalFiltered ? startIdx + 1 : 0;
+    endNum = startIdx + pageItems.length;
+  }
+
+  if (!pageItems.length) {
+    if (metaEl) {
+      metaEl.innerHTML = `<span>Showing <strong>0</strong> of <strong>${totalScheduled}</strong> scheduled care records</span>`;
+    }
+    if (pagEl) {
+      pagEl.hidden = true;
+      pagEl.innerHTML = '';
+    }
     container.innerHTML = `
       <div class="empty-state">
-        <strong>${scheduledJobs.length ? 'No matching maintenance records found' : (state.jobs || []).length ? 'No scheduled maintenance records' : 'No vehicle records yet'}</strong>
-        <span>${scheduledJobs.length ? 'Try adjusting your search query, service, or completion filter.' : (state.jobs || []).length ? 'One-time services and vehicles without an annual tenure are available in Customers and do not receive maintenance reminders.' : 'Register a completed detailing job on the Add Customer page.'}</span>
+        <strong>${totalScheduled ? 'No matching maintenance records found' : (state?.stats?.jobs?.total || (state.jobs || []).length) ? 'No scheduled maintenance records' : 'No vehicle records yet'}</strong>
+        <span>${totalScheduled ? 'Try adjusting your search query, service, or completion filter.' : (state?.stats?.jobs?.total || (state.jobs || []).length) ? 'One-time services and vehicles without an annual tenure are available in Customers and do not receive maintenance reminders.' : 'Register a completed detailing job on the Add Customer page.'}</span>
       </div>
     `;
     return;
   }
 
-  container.innerHTML = filtered
-    .slice()
-    .reverse()
+  if (metaEl) {
+    metaEl.innerHTML = `
+      <span>Showing <strong>${startNum}–${endNum}</strong> of <strong>${totalFiltered}</strong> care record${totalFiltered === 1 ? '' : 's'}${totalFiltered !== totalScheduled ? ` (filtered from ${totalScheduled})` : ''}</span>
+      <span>Page <strong>${maintenancePage}</strong> of <strong>${totalPages}</strong> · ${MAINTENANCE_PER_PAGE} per page</span>
+    `;
+  }
+
+  container.innerHTML = pageItems
     .map((j) => {
       const list = j.maintenance || [];
       const doneCount = list.filter((m) => m.completed).length;
@@ -868,6 +932,8 @@ function renderMaintenance() {
       `;
     })
     .join('');
+
+  renderPaginationBar(pagEl, maintenancePage, totalPages, startNum, endNum, totalFiltered);
 }
 
 function renderWhatsAppPage() {
@@ -992,6 +1058,7 @@ function renderMessageCards(messages) {
         : 'cancelled';
       const job = jobsById.get(m.jobId);
       const phone = m.phone || job?.phone;
+      const vehicle = job?.vehicle || m.vehicle;
       const timeLabel =
         m.status === 'sent'
           ? `Sent ${formatMessageTimestamp(m.sentAt)}`
@@ -1007,7 +1074,7 @@ function renderMessageCards(messages) {
               <div class="message-meta">
                 <span class="status-pill ${statusClass}">${esc(m.status || 'unknown')}</span>
                 <span class="mono-meta">${esc(timeLabel)}</span>
-                ${job?.vehicle ? `<span class="mono-meta">${esc(job.vehicle)}</span>` : ''}
+                ${vehicle ? `<span class="mono-meta">${esc(vehicle)}</span>` : ''}
               </div>
             </div>
             ${
@@ -1031,24 +1098,34 @@ function renderMessageCards(messages) {
 }
 
 function renderMessagesPage() {
+  const isServerPaged = Boolean(state?.pagination);
+  const msgStats = state?.stats?.messages;
   const allMessages = state.messages || [];
   const pendingHorizon = addDaysToISTDate(7);
-  const visibleMessages = allMessages.filter((message) => {
-    if (message.status !== 'pending') return true;
-    const due = String(message.due || '');
-    return !/^\d{4}-\d{2}-\d{2}$/.test(due) || due <= pendingHorizon;
-  });
-  const sentCount = visibleMessages.filter((message) => message.status === 'sent').length;
-  const pendingCount = visibleMessages.filter((message) => message.status === 'pending').length;
-  const attentionCount = visibleMessages.filter((message) =>
-    ['sending', 'review'].includes(message.status)
-  ).length;
+  const visibleMessages = isServerPaged
+    ? allMessages
+    : allMessages.filter((message) => {
+        if (message.status !== 'pending') return true;
+        const due = String(message.due || '');
+        return !/^\d{4}-\d{2}-\d{2}$/.test(due) || due <= pendingHorizon;
+      });
+  const totalVisible = msgStats ? msgStats.visibleTotal : visibleMessages.length;
+  const sentCount = msgStats
+    ? msgStats.visibleSent
+    : visibleMessages.filter((message) => message.status === 'sent').length;
+  const pendingCount = msgStats
+    ? msgStats.visiblePending
+    : visibleMessages.filter((message) => message.status === 'pending').length;
+  const attentionCount = msgStats
+    ? msgStats.visibleAttention
+    : visibleMessages.filter((message) => ['sending', 'review'].includes(message.status)).length;
+  const totalAllMessages = msgStats ? msgStats.total : allMessages.length;
 
   if ($('messageStats')) {
     $('messageStats').innerHTML = `
       <div class="stat-card">
         <div class="stat-top"><span class="stat-label">Messages in view</span></div>
-        <div class="stat-value">${visibleMessages.length}</div>
+        <div class="stat-value">${totalVisible}</div>
         <div class="stat-foot">Future pending beyond 7 days hidden</div>
       </div>
       <div class="stat-card">
@@ -1069,7 +1146,6 @@ function renderMessagesPage() {
     `;
   }
 
-  const query = ($('messageSearch')?.value || '').trim().toLowerCase();
   const selectedSentDate =
     messageDateFilter === 'TODAY'
       ? todayIST()
@@ -1078,53 +1154,86 @@ function renderMessagesPage() {
       : messageDateFilter === 'CUSTOM'
       ? $('messageSentDate')?.value || ''
       : '';
-  const jobsById = new Map((state.jobs || []).map((job) => [job.id, job]));
-  const filtered = visibleMessages
-    .slice()
-    .reverse()
-    .filter((message) => {
-      if (msgFilter !== 'ALL' && message.status !== msgFilter) return false;
-      if (selectedSentDate && (!message.sentAt || dateIST(message.sentAt) !== selectedSentDate)) {
-        return false;
-      }
-      if (!query) return true;
-      const job = jobsById.get(message.jobId);
-      return [
-        message.text,
-        message.phone,
-        formatPhoneDisplay(message.phone || job?.phone),
-        message.due,
-        message.status,
-        message.customerName,
-        job?.name,
-        job?.vehicle,
-        job?.plate,
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(query);
-    });
+
+  let pageItems;
+  let totalFiltered;
+  let totalPages;
+  let startNum;
+  let endNum;
+
+  if (isServerPaged) {
+    pageItems = visibleMessages;
+    totalFiltered = state.pagination.total || 0;
+    totalPages = state.pagination.totalPages || 1;
+    messagePage = state.pagination.page || 1;
+    startNum = totalFiltered ? (messagePage - 1) * state.pagination.limit + 1 : 0;
+    endNum = totalFiltered ? startNum + pageItems.length - 1 : 0;
+  } else {
+    const query = ($('messageSearch')?.value || '').trim().toLowerCase();
+    const jobsById = new Map((state.jobs || []).map((job) => [job.id, job]));
+    const filtered = visibleMessages
+      .slice()
+      .reverse()
+      .filter((message) => {
+        if (msgFilter !== 'ALL' && message.status !== msgFilter) return false;
+        if (selectedSentDate && (!message.sentAt || dateIST(message.sentAt) !== selectedSentDate)) {
+          return false;
+        }
+        if (!query) return true;
+        const job = jobsById.get(message.jobId);
+        return [
+          message.text,
+          message.phone,
+          formatPhoneDisplay(message.phone || job?.phone),
+          message.due,
+          message.status,
+          message.customerName,
+          job?.name,
+          job?.vehicle,
+          job?.plate,
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query);
+      });
+    totalFiltered = filtered.length;
+    totalPages = Math.max(1, Math.ceil(totalFiltered / MESSAGES_PER_PAGE));
+    if (messagePage > totalPages) messagePage = totalPages;
+    if (messagePage < 1) messagePage = 1;
+    const startIdx = (messagePage - 1) * MESSAGES_PER_PAGE;
+    pageItems = filtered.slice(startIdx, startIdx + MESSAGES_PER_PAGE);
+    startNum = totalFiltered ? startIdx + 1 : 0;
+    endNum = startIdx + pageItems.length;
+  }
 
   const meta = $('messageCountMeta');
+  const pagEl = $('messagesPagination');
   if (meta) {
-    meta.innerHTML = `<span>Showing <strong>${filtered.length}</strong> of <strong>${visibleMessages.length}</strong> messages</span>`;
+    meta.innerHTML = pageItems.length
+      ? `<span>Showing <strong>${startNum}–${endNum}</strong> of <strong>${totalFiltered}</strong> messages</span><span>Page <strong>${messagePage}</strong> of <strong>${totalPages}</strong> · ${MESSAGES_PER_PAGE} per page</span>`
+      : `<span>Showing <strong>0</strong> of <strong>${totalVisible}</strong> messages</span>`;
   }
   const container = $('messages');
   if (!container) return;
-  if (filtered.length) {
-    container.innerHTML = renderMessageCards(filtered);
+  if (pageItems.length) {
+    container.innerHTML = renderMessageCards(pageItems);
+    renderPaginationBar(pagEl, messagePage, totalPages, startNum, endNum, totalFiltered);
     return;
+  }
+  if (pagEl) {
+    pagEl.hidden = true;
+    pagEl.innerHTML = '';
   }
 
   let emptyTitle = 'No messages yet';
   let emptyCopy = 'Customer confirmations and scheduled reminders will appear here.';
-  if (allMessages.length && !visibleMessages.length) {
+  if (totalAllMessages && !totalVisible) {
     emptyTitle = 'No messages due in the next 7 days';
     emptyCopy = 'Pending reminders scheduled further ahead remain queued and will appear here when they enter the 7-day window.';
-  } else if (visibleMessages.length && selectedSentDate) {
+  } else if (totalVisible && selectedSentDate) {
     emptyTitle = 'No messages sent on this date';
     emptyCopy = 'Choose another sent date or clear the date filter.';
-  } else if (visibleMessages.length) {
+  } else if (totalVisible) {
     emptyTitle = 'No matching messages';
     emptyCopy = 'Try another search or status filter.';
   }
@@ -1135,16 +1244,18 @@ function renderProfilePage() {
   const sumEl = $('profileSummary');
   if (!sumEl) return;
 
-  const jobs = state.jobs || [];
+  const jobStats = state?.stats?.jobs;
+  const msgStats = state?.stats?.messages;
+  const jobsCount = jobStats ? jobStats.total : (state.jobs || []).length;
   const messages = getQueueMessages();
-  const sent = messages.filter((m) => m.status === 'sent').length;
-  const pending = messages.filter((m) => m.status === 'pending').length;
+  const sent = msgStats ? msgStats.queueSent : messages.filter((m) => m.status === 'sent').length;
+  const pending = msgStats ? msgStats.queuePending : messages.filter((m) => m.status === 'pending').length;
 
   sumEl.innerHTML = `
     <div class="info-row"><span>Studio Brand</span><strong>KPCustom Detailing Studio</strong></div>
     <div class="info-row"><span>Timezone Schedule</span><strong>Asia/Kolkata (IST)</strong></div>
     <div class="info-row"><span>WhatsApp Status</span><strong>${esc(state.status)}</strong></div>
-    <div class="info-row"><span>Total Protected Vehicles</span><strong>${jobs.length}</strong></div>
+    <div class="info-row"><span>Total Protected Vehicles</span><strong>${jobsCount}</strong></div>
     <div class="info-row"><span>Messages Delivered / Pending</span><strong>${sent} sent · ${pending} pending</strong></div>
     <div class="info-row"><span>Data Persistence</span><strong>${esc(state.storage || 'MongoDB Atlas')}</strong></div>
   `;
@@ -1170,6 +1281,33 @@ function buildPageRange(current, total) {
   return pages;
 }
 
+function renderPaginationBar(pagEl, currentPage, totalPages, startNum, endNum, totalItems) {
+  if (!pagEl) return;
+  if (totalPages <= 1) {
+    pagEl.hidden = true;
+    pagEl.innerHTML = '';
+    return;
+  }
+  const range = buildPageRange(currentPage, totalPages);
+  const buttons = range
+    .map((item) =>
+      item === '...'
+        ? `<span class="page-ellipsis">…</span>`
+        : `<button type="button" class="page-btn ${item === currentPage ? 'active' : ''}" data-page-num="${item}" ${item === currentPage ? 'aria-current="page"' : ''}>${item}</button>`
+    )
+    .join('');
+
+  pagEl.hidden = false;
+  pagEl.innerHTML = `
+    <span class="pagination-info">Showing ${startNum}–${endNum} of ${totalItems}</span>
+    <div class="pagination-controls">
+      <button type="button" class="page-btn" data-page-num="${currentPage - 1}" ${currentPage === 1 ? 'disabled' : ''}>Prev</button>
+      ${buttons}
+      <button type="button" class="page-btn" data-page-num="${currentPage + 1}" ${currentPage === totalPages ? 'disabled' : ''}>Next</button>
+    </div>
+  `;
+}
+
 function renderCustomers() {
   const container = $('customersDirectory');
   if (!container) return;
@@ -1179,14 +1317,18 @@ function renderCustomers() {
     [ONE_TIME_SERVICE]: 'One-time Denting / Painting',
   };
 
+  const isServerPaged = Boolean(state?.pagination);
   const allJobs = state.jobs || [];
+  const jobStats = state?.stats?.jobs;
+  const totalAll = jobStats ? jobStats.total : allJobs.length;
+
   if ($('customerStats')) {
-    const ppfCount = allJobs.filter((j) => j.service === 'PPF').length;
-    const wrapCount = allJobs.filter((j) => j.service === 'Wrap').length;
-    const coatCount = allJobs.filter((j) => j.service === 'Coating').length;
-    const oneTimeCount = allJobs.filter((j) => Number(j.years) === 0).length;
-    const y3 = allJobs.filter((j) => Number(j.years) === 3).length;
-    const y5 = allJobs.filter((j) => Number(j.years) === 5).length;
+    const ppfCount = jobStats ? jobStats.ppf : allJobs.filter((j) => j.service === 'PPF').length;
+    const wrapCount = jobStats ? jobStats.wrap : allJobs.filter((j) => j.service === 'Wrap').length;
+    const coatCount = jobStats ? jobStats.coat : allJobs.filter((j) => j.service === 'Coating').length;
+    const oneTimeCount = jobStats ? jobStats.oneTime : allJobs.filter((j) => Number(j.years) === 0).length;
+    const y3 = jobStats ? jobStats.y3 : allJobs.filter((j) => Number(j.years) === 3).length;
+    const y5 = jobStats ? jobStats.y5 : allJobs.filter((j) => Number(j.years) === 5).length;
 
     $('customerStats').innerHTML = `
       <div class="stat-card">
@@ -1196,7 +1338,7 @@ function renderCustomers() {
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           </span>
         </div>
-        <div class="stat-value">${allJobs.length}</div>
+        <div class="stat-value">${totalAll}</div>
         <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages · ${oneTimeCount} no annual tenure</div>
       </div>
 
@@ -1235,25 +1377,49 @@ function renderCustomers() {
     `;
   }
 
-  const q = ($('customerSearch')?.value || '').trim().toLowerCase();
-  const filtered = allJobs.filter((j) => {
-    const matchesQuery =
-      !q ||
-      [j.name, j.phone, formatPhoneDisplay(j.phone), j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
-        .join(' ')
-        .toLowerCase()
-        .includes(q);
-    const matchesService = customerServiceFilter === 'ALL' || j.service === customerServiceFilter;
-    const matchesTenure = customerTenureFilter === 'ALL' || String(j.years) === customerTenureFilter;
-    return matchesQuery && matchesService && matchesTenure;
-  });
+  let pageItems;
+  let totalFiltered;
+  let totalPages;
+  let startNum;
+  let endNum;
+
+  if (isServerPaged) {
+    pageItems = allJobs;
+    totalFiltered = state.pagination.total || 0;
+    totalPages = state.pagination.totalPages || 1;
+    customerPage = state.pagination.page || 1;
+    startNum = totalFiltered ? (customerPage - 1) * state.pagination.limit + 1 : 0;
+    endNum = totalFiltered ? startNum + pageItems.length - 1 : 0;
+  } else {
+    const q = ($('customerSearch')?.value || '').trim().toLowerCase();
+    const filtered = allJobs.filter((j) => {
+      const matchesQuery =
+        !q ||
+        [j.name, j.phone, formatPhoneDisplay(j.phone), j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      const matchesService = customerServiceFilter === 'ALL' || j.service === customerServiceFilter;
+      const matchesTenure = customerTenureFilter === 'ALL' || String(j.years) === customerTenureFilter;
+      return matchesQuery && matchesService && matchesTenure;
+    });
+    const ordered = filtered.slice().reverse();
+    totalFiltered = ordered.length;
+    totalPages = Math.max(1, Math.ceil(totalFiltered / CUSTOMERS_PER_PAGE));
+    if (customerPage > totalPages) customerPage = totalPages;
+    if (customerPage < 1) customerPage = 1;
+    const startIdx = (customerPage - 1) * CUSTOMERS_PER_PAGE;
+    pageItems = ordered.slice(startIdx, startIdx + CUSTOMERS_PER_PAGE);
+    startNum = totalFiltered ? startIdx + 1 : 0;
+    endNum = startIdx + pageItems.length;
+  }
 
   const metaEl = $('customerCountMeta');
   const pagEl = $('customersPagination');
 
-  if (!filtered.length) {
+  if (!pageItems.length) {
     if (metaEl) {
-      metaEl.innerHTML = `<span>Showing <strong>0</strong> of <strong>${allJobs.length}</strong> customers</span>`;
+      metaEl.innerHTML = `<span>Showing <strong>0</strong> of <strong>${totalAll}</strong> customers</span>`;
     }
     if (pagEl) {
       pagEl.hidden = true;
@@ -1261,26 +1427,16 @@ function renderCustomers() {
     }
     container.innerHTML = `
       <div class="empty-state">
-        <strong>${allJobs.length ? 'No matching customers found' : 'No customers registered yet'}</strong>
-        <span>${allJobs.length ? 'Try adjusting your search query or service/tenure filters.' : 'Use Add Customer to register your first customer and vehicle.'}</span>
+        <strong>${totalAll ? 'No matching customers found' : 'No customers registered yet'}</strong>
+        <span>${totalAll ? 'Try adjusting your search query or service/tenure filters.' : 'Use Add Customer to register your first customer and vehicle.'}</span>
       </div>
     `;
     return;
   }
 
-  const ordered = filtered.slice().reverse();
-  const totalPages = Math.max(1, Math.ceil(ordered.length / CUSTOMERS_PER_PAGE));
-  if (customerPage > totalPages) customerPage = totalPages;
-  if (customerPage < 1) customerPage = 1;
-
-  const startIdx = (customerPage - 1) * CUSTOMERS_PER_PAGE;
-  const pageItems = ordered.slice(startIdx, startIdx + CUSTOMERS_PER_PAGE);
-  const startNum = startIdx + 1;
-  const endNum = startIdx + pageItems.length;
-
   if (metaEl) {
     metaEl.innerHTML = `
-      <span>Showing <strong>${startNum}–${endNum}</strong> of <strong>${ordered.length}</strong> customer${ordered.length === 1 ? '' : 's'}${ordered.length !== allJobs.length ? ` (filtered from ${allJobs.length})` : ''}</span>
+      <span>Showing <strong>${startNum}–${endNum}</strong> of <strong>${totalFiltered}</strong> customer${totalFiltered === 1 ? '' : 's'}${totalFiltered !== totalAll ? ` (filtered from ${totalAll})` : ''}</span>
       <span>Page <strong>${customerPage}</strong> of <strong>${totalPages}</strong> · ${CUSTOMERS_PER_PAGE} per page</span>
     `;
   }
@@ -1351,43 +1507,24 @@ function renderCustomers() {
     </div>
   `;
 
-  if (pagEl) {
-    if (totalPages <= 1) {
-      pagEl.hidden = true;
-      pagEl.innerHTML = '';
-    } else {
-      const range = buildPageRange(customerPage, totalPages);
-      const buttons = range
-        .map((item) =>
-          item === '...'
-            ? `<span class="page-ellipsis">…</span>`
-            : `<button type="button" class="page-btn ${item === customerPage ? 'active' : ''}" data-page-num="${item}" ${item === customerPage ? 'aria-current="page"' : ''}>${item}</button>`
-        )
-        .join('');
-
-      pagEl.hidden = false;
-      pagEl.innerHTML = `
-        <span class="pagination-info">Showing ${startNum}–${endNum} of ${ordered.length}</span>
-        <div class="pagination-controls">
-          <button type="button" class="page-btn" data-page-num="${customerPage - 1}" ${customerPage === 1 ? 'disabled' : ''}>Prev</button>
-          ${buttons}
-          <button type="button" class="page-btn" data-page-num="${customerPage + 1}" ${customerPage === totalPages ? 'disabled' : ''}>Next</button>
-        </div>
-      `;
-    }
-  }
+  renderPaginationBar(pagEl, customerPage, totalPages, startNum, endNum, totalFiltered);
 }
 
 function render(force = false) {
   if (!state) return;
   updateSharedHeader();
   const nextHash = JSON.stringify({
+    dataVersion: state.dataVersion,
     status: state.status,
     qr: state.qr,
     workerOnline: state.workerOnline,
     account: state.account,
     lastError: state.lastError,
     prefs: state.prefs,
+    stats: state.stats,
+    pagination: state.pagination,
+    overview: state.overview,
+    notifications: state.notifications,
     jobs: state.jobs,
     messages: state.messages,
   });
@@ -1566,11 +1703,62 @@ async function action(fn, successMessage = '') {
   }
 }
 
+function buildStateQuery() {
+  const params = new URLSearchParams();
+  if (PAGE === 'overview') {
+    params.set('scope', 'overview');
+    return 'state?' + params.toString();
+  }
+  if (PAGE === 'customers') {
+    params.set('scope', 'customers');
+    params.set('page', String(customerPage));
+    params.set('limit', String(CUSTOMERS_PER_PAGE));
+    const q = ($('customerSearch')?.value || '').trim();
+    if (q) params.set('q', q);
+    if (customerServiceFilter !== 'ALL') params.set('service', customerServiceFilter);
+    if (customerTenureFilter !== 'ALL') params.set('tenure', customerTenureFilter);
+    return 'state?' + params.toString();
+  }
+  if (PAGE === 'maintenance') {
+    params.set('scope', 'maintenance');
+    params.set('page', String(maintenancePage));
+    params.set('limit', String(MAINTENANCE_PER_PAGE));
+    const q = ($('search')?.value || '').trim();
+    if (q) params.set('q', q);
+    if (serviceFilter !== 'ALL') params.set('service', serviceFilter);
+    if (maintenanceStatusFilter !== 'ALL') params.set('status', maintenanceStatusFilter);
+    return 'state?' + params.toString();
+  }
+  if (PAGE === 'messages') {
+    params.set('scope', 'messages');
+    params.set('page', String(messagePage));
+    params.set('limit', String(MESSAGES_PER_PAGE));
+    const q = ($('messageSearch')?.value || '').trim();
+    if (q) params.set('q', q);
+    if (msgFilter !== 'ALL') params.set('status', msgFilter);
+    if (messageDateFilter !== 'ALL') params.set('dateFilter', messageDateFilter);
+    const sentDate = $('messageSentDate')?.value || '';
+    if (messageDateFilter === 'CUSTOM' && sentDate) params.set('sentDate', sentDate);
+    return 'state?' + params.toString();
+  }
+  params.set('scope', 'lite');
+  return 'state?' + params.toString();
+}
+
+function debounceRefresh(key, beforeFetch) {
+  if (searchDebounceTimers[key]) clearTimeout(searchDebounceTimers[key]);
+  searchDebounceTimers[key] = setTimeout(() => {
+    delete searchDebounceTimers[key];
+    if (beforeFetch) beforeFetch();
+    refresh(true);
+  }, 260);
+}
+
 async function refresh(forceRender = false) {
   const prevState = state;
   let nextState;
   try {
-    nextState = await api('state');
+    nextState = await api(buildStateQuery());
   } catch (err) {
     if (err?.status === 401) {
       state = null;
@@ -1597,6 +1785,7 @@ async function refresh(forceRender = false) {
     nextState.qrGeneratedAt = prevState.qrGeneratedAt;
   }
   state = nextState;
+  if (nextState.dataVersion) lastDataVersion = nextState.dataVersion;
 
   if ($('appShell')) $('appShell').hidden = false;
   if (state?.prefs) {
@@ -1612,13 +1801,70 @@ async function refresh(forceRender = false) {
   applyAdvisorUI();
   render(forceRender);
 
-  if (state?.status === 'Connected' && Date.now() - lastAutoFlushAt >= 20000) {
-    const today = todayIST();
-    const consentByJob = new Map((state.jobs || []).map((j) => [j.id, Boolean(j.consent)]));
-    const hasDue = (state.messages || []).some(
-      (m) => m.status === 'pending' && String(m.due || '') <= today && consentByJob.get(m.jobId)
-    );
-    if (hasDue) {
+  const hasDue =
+    typeof state?.hasDueMessages === 'boolean'
+      ? state.hasDueMessages
+      : (() => {
+          const today = todayIST();
+          const consentByJob = new Map((state.jobs || []).map((j) => [j.id, Boolean(j.consent)]));
+          return (state.messages || []).some(
+            (m) => m.status === 'pending' && String(m.due || '') <= today && consentByJob.get(m.jobId)
+          );
+        })();
+
+  if (state?.status === 'Connected' && hasDue && Date.now() - lastAutoFlushAt >= 20000) {
+    lastAutoFlushAt = Date.now();
+    api('whatsapp/flush', {})
+      .then((res) => {
+        if (res?.sent || res?.review) refresh(true);
+      })
+      .catch(() => {});
+  }
+}
+
+async function pollStatus() {
+  if (statusPollInFlight) return;
+  statusPollInFlight = true;
+  try {
+    const nextStatus = await api('status');
+    const waPairingActive =
+      PAGE === 'whatsapp' &&
+      waPairSource &&
+      waPairSource.readyState !== 2 &&
+      nextStatus.status !== 'Connected';
+
+    const dataChanged = Boolean(nextStatus.dataVersion && nextStatus.dataVersion !== lastDataVersion);
+    if (dataChanged || !state) {
+      await refresh(false);
+      return;
+    }
+
+    const prevStatus = state.status;
+    const prevQr = state.qr;
+    const prevWorker = state.workerOnline;
+    const prevErr = state.lastError;
+    const prevAcc = JSON.stringify(state.account || null);
+
+    if (!waPairingActive) {
+      state.status = nextStatus.status;
+      state.qr = nextStatus.qr;
+      state.qrGeneratedAt = nextStatus.qrGeneratedAt;
+      state.account = nextStatus.account;
+      state.lastError = nextStatus.lastError;
+      state.workerOnline = nextStatus.workerOnline;
+    }
+    state.hasDueMessages = Boolean(nextStatus.hasDueMessages);
+
+    const waChanged =
+      prevStatus !== state.status ||
+      prevQr !== state.qr ||
+      prevWorker !== state.workerOnline ||
+      prevErr !== state.lastError ||
+      prevAcc !== JSON.stringify(state.account || null);
+
+    if (waChanged) render(false);
+
+    if (state.status === 'Connected' && state.hasDueMessages && Date.now() - lastAutoFlushAt >= 20000) {
       lastAutoFlushAt = Date.now();
       api('whatsapp/flush', {})
         .then((res) => {
@@ -1626,6 +1872,13 @@ async function refresh(forceRender = false) {
         })
         .catch(() => {});
     }
+  } catch (err) {
+    if (err?.status === 401) {
+      const nextPath = PAGE === 'overview' ? '' : '?next=' + encodeURIComponent(location.pathname);
+      location.replace('/' + nextPath);
+    }
+  } finally {
+    statusPollInFlight = false;
   }
 }
 
@@ -1826,7 +2079,7 @@ document.querySelectorAll('.search-clear').forEach((clearBtn) => {
 if ($('customerSearch')) {
   $('customerSearch').addEventListener('input', () => {
     customerPage = 1;
-    if (state) renderCustomers();
+    debounceRefresh('customers');
   });
 }
 
@@ -1839,7 +2092,7 @@ if ($('customerServiceFilters')) {
     document.querySelectorAll('#customerServiceFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) renderCustomers();
+    refresh(true);
   });
 }
 
@@ -1852,7 +2105,7 @@ if ($('customerTenureFilters')) {
     document.querySelectorAll('#customerTenureFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) renderCustomers();
+    refresh(true);
   });
 }
 
@@ -1863,7 +2116,7 @@ if ($('customersPagination')) {
     const target = Number(btn.dataset.pageNum);
     if (!Number.isFinite(target) || target < 1) return;
     customerPage = target;
-    if (state) renderCustomers();
+    refresh(true);
     $('customersCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
@@ -2108,7 +2361,8 @@ if ($('customersDirectory')) {
 // Maintenance page handlers
 if ($('search')) {
   $('search').addEventListener('input', () => {
-    if (state) renderMaintenance();
+    maintenancePage = 1;
+    debounceRefresh('maintenance');
   });
 }
 
@@ -2117,10 +2371,11 @@ if ($('jobFilters')) {
     const btn = e.target.closest('[data-service-filter]');
     if (!btn) return;
     serviceFilter = btn.dataset.serviceFilter;
+    maintenancePage = 1;
     document.querySelectorAll('#jobFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) renderMaintenance();
+    refresh(true);
   });
 }
 
@@ -2129,10 +2384,23 @@ if ($('maintenanceStatusFilters')) {
     const btn = e.target.closest('[data-maint-status]');
     if (!btn) return;
     maintenanceStatusFilter = btn.dataset.maintStatus;
+    maintenancePage = 1;
     document.querySelectorAll('#maintenanceStatusFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) renderMaintenance();
+    refresh(true);
+  });
+}
+
+if ($('maintenancePagination')) {
+  $('maintenancePagination').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-page-num]');
+    if (!btn || btn.disabled) return;
+    const target = Number(btn.dataset.pageNum);
+    if (!Number.isFinite(target) || target < 1) return;
+    maintenancePage = target;
+    refresh(true);
+    $('jobs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
 
@@ -2344,13 +2612,12 @@ if ($('msgFilters')) {
     const btn = e.target.closest('[data-msg-filter]');
     if (!btn) return;
     msgFilter = btn.dataset.msgFilter;
+    messagePage = 1;
     document.querySelectorAll('#msgFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
-    if (state) {
-      if (PAGE === 'messages') renderMessagesPage();
-      else renderWhatsAppPage();
-    }
+    if (PAGE === 'messages') refresh(true);
+    else if (state) renderWhatsAppPage();
   });
 }
 
@@ -2359,27 +2626,42 @@ if ($('messageDateFilters')) {
     const btn = e.target.closest('[data-message-date]');
     if (!btn) return;
     messageDateFilter = btn.dataset.messageDate;
+    messagePage = 1;
     if ($('messageSentDate')) $('messageSentDate').value = '';
     document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
       chip.classList.toggle('active', chip === btn);
     });
-    if (state) renderMessagesPage();
+    refresh(true);
   });
 }
 
 if ($('messageSentDate')) {
   $('messageSentDate').addEventListener('change', (e) => {
     messageDateFilter = e.target.value ? 'CUSTOM' : 'ALL';
+    messagePage = 1;
     document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
       chip.classList.toggle('active', messageDateFilter === 'ALL' && chip.dataset.messageDate === 'ALL');
     });
-    if (state) renderMessagesPage();
+    refresh(true);
   });
 }
 
 if ($('messageSearch')) {
   $('messageSearch').addEventListener('input', () => {
-    if (state) renderMessagesPage();
+    messagePage = 1;
+    debounceRefresh('messages');
+  });
+}
+
+if ($('messagesPagination')) {
+  $('messagesPagination').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-page-num]');
+    if (!btn || btn.disabled) return;
+    const target = Number(btn.dataset.pageNum);
+    if (!Number.isFinite(target) || target < 1) return;
+    messagePage = target;
+    refresh(true);
+    $('messages')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 }
 
@@ -2571,9 +2853,27 @@ applyAdvisorUI();
 mountMessagesSidebarLink();
 mountMobileTabBar();
 refresh(true);
+
+let lastStatusPollAt = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && Date.now() - lastStatusPollAt >= 15000) {
+    lastStatusPollAt = Date.now();
+    pollStatus();
+  }
+});
+
 setInterval(() => {
   const fastWa =
     PAGE === 'whatsapp' &&
     ['Starting', 'Scan QR', 'Syncing session'].includes(state?.status);
-  if (fastWa || !document.hidden) refresh(false);
+  const now = Date.now();
+  if (fastWa) {
+    lastStatusPollAt = now;
+    pollStatus();
+    return;
+  }
+  if (!document.hidden && now - lastStatusPollAt >= 15000) {
+    lastStatusPollAt = now;
+    pollStatus();
+  }
 }, 2500);

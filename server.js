@@ -471,6 +471,7 @@ app.get('/api', (req, res) => {
         'POST /api/logout',
         'POST /api/change-password',
         'POST /api/prefs',
+        'GET /api/status',
         'GET /api/state',
         'GET /api/customers/export',
         'POST /api/connect',
@@ -671,6 +672,7 @@ app.post('/api/prefs', async (req, res) => {
       defaultYears: body.defaultYears,
     });
     await setSetting('prefs', { ...prefs, updatedAt: new Date().toISOString() });
+    await bumpDataVersion();
     res.json({ ok: true, prefs });
   } catch (err) {
     console.error('Save prefs error:', formatMongoError(err));
@@ -678,22 +680,533 @@ app.post('/api/prefs', async (req, res) => {
   }
 });
 
+async function bumpDataVersion() {
+  const version = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    await setSetting('sync_meta', { version, updatedAt: new Date().toISOString() });
+  } catch (err) {
+    console.error('Data version update error:', formatMongoError(err));
+  }
+  return version;
+}
+
+async function getDataVersion() {
+  try {
+    const doc = await getSetting('sync_meta');
+    if (doc && typeof doc.version === 'string' && doc.version) return doc.version;
+  } catch {}
+  return 'initial';
+}
+
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function shiftIsoDate(iso, offsetDays) {
+  if (!ISO_DATE_RE.test(String(iso || ''))) return '';
+  const dt = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(dt.getTime())) return '';
+  dt.setUTCDate(dt.getUTCDate() + offsetDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function getThisWeekRangeIST() {
+  const today = day();
+  const base = new Date(`${today}T00:00:00Z`);
+  const dayOfWeek = base.getUTCDay();
+  const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const start = new Date(base);
+  start.setUTCDate(base.getUTCDate() + diffToMon);
+  const end = new Date(start);
+  end.setUTCDate(start.getUTCDate() + 6);
+  return {
+    start: start.toISOString().slice(0, 10),
+    end: end.toISOString().slice(0, 10),
+  };
+}
+
+function buildJobSearchFilter(qRaw) {
+  const q = String(qRaw || '').trim().slice(0, 120);
+  if (!q) return null;
+  const rx = new RegExp(escapeRegex(q), 'i');
+  const orConds = [
+    { name: rx },
+    { phone: rx },
+    { vehicle: rx },
+    { plate: rx },
+    { service: rx },
+  ];
+  const matchingServiceKeys = Object.entries(SERVICE_LABELS)
+    .filter(([, label]) => rx.test(label))
+    .map(([key]) => key);
+  if (matchingServiceKeys.length) {
+    orConds.push({ service: { $in: matchingServiceKeys } });
+  }
+  const digits = q.replace(/\D/g, '');
+  if (digits.length >= 2) {
+    orConds.push({ phone: new RegExp(escapeRegex(digits)) });
+  }
+  return { $or: orConds };
+}
+
+async function getJobStats(jobs, mode) {
+  const stats = {
+    total: 0,
+    ppf: 0,
+    wrap: 0,
+    coat: 0,
+    oneTime: 0,
+    otherTenured: 0,
+    y3: 0,
+    y5: 0,
+  };
+  let buckets;
+  if (mode === 'mongodb-atlas' && typeof jobs.aggregate === 'function') {
+    buckets = await jobs
+      .aggregate([{ $group: { _id: { service: '$service', years: '$years' }, count: { $sum: 1 } } }])
+      .toArray();
+  } else {
+    const all = await jobs.find({}, { projection: { _id: 0, service: 1, years: 1 } }).toArray();
+    const map = new Map();
+    for (const j of all) {
+      const k = `${j.service || ''}::${Number(j.years) || 0}`;
+      map.set(k, (map.get(k) || 0) + 1);
+    }
+    buckets = [...map.entries()].map(([k, count]) => {
+      const [service, yearsStr] = k.split('::');
+      return { _id: { service, years: Number(yearsStr) }, count };
+    });
+  }
+  for (const b of buckets) {
+    const count = Number(b.count) || 0;
+    const svc = b._id?.service || '';
+    const yrs = Number(b._id?.years) || 0;
+    stats.total += count;
+    if (svc === 'PPF') stats.ppf += count;
+    if (svc === 'Wrap') stats.wrap += count;
+    if (svc === 'Coating') stats.coat += count;
+    if (yrs === 0) stats.oneTime += count;
+    else if (!['PPF', 'Wrap', 'Coating'].includes(svc)) stats.otherTenured += count;
+    if (yrs === 3) stats.y3 += count;
+    if (yrs === 5) stats.y5 += count;
+  }
+  return stats;
+}
+
+async function getMessageStats(messages, today, pendingHorizon) {
+  const [
+    total,
+    totalSent,
+    queuePending,
+    totalReview,
+    totalSending,
+    totalCancelled,
+    visiblePending,
+  ] = await Promise.all([
+    messages.countDocuments({}),
+    messages.countDocuments({ status: 'sent' }),
+    messages.countDocuments({ status: 'pending', due: { $lte: today } }),
+    messages.countDocuments({ status: 'review' }),
+    messages.countDocuments({ status: 'sending' }),
+    messages.countDocuments({ status: 'cancelled' }),
+    messages.countDocuments({ status: 'pending', due: { $lte: pendingHorizon } }),
+  ]);
+  const visibleAttention = totalReview + totalSending;
+  const visibleTotal = totalSent + visiblePending + visibleAttention + totalCancelled;
+  return {
+    total,
+    totalSent,
+    queuePending,
+    queueSent: totalSent,
+    queueReview: totalReview,
+    visibleTotal,
+    visibleSent: totalSent,
+    visiblePending,
+    visibleAttention,
+  };
+}
+
+async function hasDueConsentedMessages(jobs, messages, today) {
+  const dueCandidates = await messages
+    .find({ status: 'pending', due: { $lte: today } }, { projection: { _id: 0, jobId: 1 } })
+    .limit(20)
+    .toArray();
+  if (!dueCandidates.length) return false;
+  const jobIds = [...new Set(dueCandidates.map((m) => m.jobId).filter(Boolean))];
+  if (!jobIds.length) return false;
+  const match = await jobs.findOne({ id: { $in: jobIds }, consent: true });
+  return Boolean(match);
+}
+
+async function getServerNotifications(jobs, messages, today) {
+  const [dueTodayJobs, recentReminderMsgs] = await Promise.all([
+    jobs
+      .find(
+        { maintenance: { $elemMatch: { due: today, completed: false } } },
+        { projection: { _id: 0, id: 1, name: 1, vehicle: 1, maintenance: 1 } }
+      )
+      .limit(12)
+      .toArray(),
+    messages
+      .find(
+        { status: 'sent', text: /Annual Maintenance Reminder/i },
+        { projection: { _id: 0, jobId: 1, due: 1, sentAt: 1 } }
+      )
+      .sort({ sentAt: -1 })
+      .limit(24)
+      .toArray(),
+  ]);
+
+  const notifications = [];
+  const todayLabel = formatDisplayDate(today);
+  for (const job of dueTodayJobs) {
+    for (const visit of job.maintenance || []) {
+      if (!visit.completed && visit.due === today) {
+        notifications.push({
+          priority: 0,
+          title: 'Maintenance due today',
+          detail: `${job.name} · ${job.vehicle}`,
+          time: todayLabel,
+        });
+      }
+    }
+  }
+
+  const reminderJobIds = [...new Set(recentReminderMsgs.map((m) => m.jobId).filter(Boolean))];
+  if (reminderJobIds.length) {
+    const reminderJobs = await jobs
+      .find(
+        { id: { $in: reminderJobIds } },
+        { projection: { _id: 0, id: 1, name: 1, vehicle: 1, maintenance: 1 } }
+      )
+      .toArray();
+    const jobById = new Map(reminderJobs.map((j) => [j.id, j]));
+    for (const msg of recentReminderMsgs) {
+      if (!msg.sentAt || toIstDateString(msg.sentAt) > today) continue;
+      const job = jobById.get(msg.jobId);
+      if (!job) continue;
+      const matchingVisit = (job.maintenance || []).find(
+        (v) =>
+          !v.completed &&
+          v.due &&
+          v.due >= today &&
+          shiftIsoDate(v.due, -7) === msg.due
+      );
+      if (!matchingVisit) continue;
+      notifications.push({
+        priority: 1,
+        title: '7-day reminder sent',
+        detail: `${job.name} · ${job.vehicle} — Visit due ${formatDisplayDate(matchingVisit.due)}`,
+        time: toIstDateTimeString(msg.sentAt),
+      });
+    }
+  }
+
+  notifications.sort((a, b) => a.priority - b.priority);
+  return notifications.slice(0, 12);
+}
+
+app.get('/api/status', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  try {
+    const today = day();
+    const [{ jobs, messages }, waState, dataVersion] = await Promise.all([
+      getCollections(),
+      IS_VERCEL ? getRemoteWaState() : Promise.resolve(wa.getState()),
+      getDataVersion(),
+    ]);
+    const hasDueMessages =
+      waState.status === 'Connected'
+        ? await hasDueConsentedMessages(jobs, messages, today)
+        : false;
+    res.json({
+      dataVersion,
+      ...waState,
+      hasDueMessages,
+    });
+  } catch (err) {
+    const reason = formatMongoError(err);
+    console.error('Status check error:', reason);
+    res.status(500).json({ error: reason });
+  }
+});
+
 app.get('/api/state', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
+    const scope = String(req.query.scope || 'full').trim().toLowerCase();
+    const today = day();
+    const pendingHorizon = shiftIsoDate(today, 7);
     const { jobs, messages, mode } = await getCollections();
-    const [jobList, msgList, waState, prefsDoc] = await Promise.all([
-      jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
-      messages.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
-      IS_VERCEL ? getRemoteWaState() : Promise.resolve(wa.getState()),
-      getSetting('prefs').catch(() => null),
-    ]);
-    res.json({
+
+    const [waState, prefsDoc, dataVersion, hasDueMessages, jobStats, msgStats, notifications] =
+      await Promise.all([
+        IS_VERCEL ? getRemoteWaState() : Promise.resolve(wa.getState()),
+        getSetting('prefs').catch(() => null),
+        getDataVersion(),
+        hasDueConsentedMessages(jobs, messages, today),
+        scope === 'full' ? Promise.resolve(null) : getJobStats(jobs, mode),
+        scope === 'full' ? Promise.resolve(null) : getMessageStats(messages, today, pendingHorizon),
+        scope === 'full' ? Promise.resolve(null) : getServerNotifications(jobs, messages, today),
+      ]);
+
+    const basePayload = {
       ...waState,
+      dataVersion,
+      hasDueMessages,
       prefs: normalizePrefs(prefsDoc),
       environment: RUNTIME_ENVIRONMENT,
       database: mode === 'mongodb-atlas' ? DB_NAME : 'data.json',
       storage: mode === 'mongodb-atlas' ? 'MongoDB Atlas' : 'Local JSON (data.json)',
+    };
+
+    if (scope === 'lite') {
+      return res.json({
+        ...basePayload,
+        summary: {
+          customers: jobStats.total,
+          messages: msgStats.total,
+          sentMessages: msgStats.totalSent,
+          pendingMessages: msgStats.queuePending,
+          reviewMessages: msgStats.queueReview,
+        },
+        stats: { jobs: jobStats, messages: msgStats },
+        notifications,
+        jobs: [],
+        messages: [],
+      });
+    }
+
+    if (scope === 'overview') {
+      const week = getThisWeekRangeIST();
+      const [weekJobs, latestJobs, latestQueueMsgs] = await Promise.all([
+        jobs
+          .find(
+            { maintenance: { $elemMatch: { due: { $gte: week.start, $lte: week.end } } } },
+            { projection: { _id: 0 } }
+          )
+          .toArray(),
+        jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(3).toArray(),
+        messages
+          .find(
+            {
+              $or: [
+                { status: { $in: ['sent', 'sending', 'review'] } },
+                { status: 'pending', due: { $lte: today } },
+              ],
+            },
+            { projection: { _id: 0 } }
+          )
+          .sort({ createdAt: -1 })
+          .limit(3)
+          .toArray(),
+      ]);
+
+      const weekVisits = [];
+      for (const j of weekJobs) {
+        (j.maintenance || []).forEach((m, idx) => {
+          if (m.due >= week.start && m.due <= week.end) {
+            weekVisits.push({ job: j, milestone: m, yearNum: idx + 1 });
+          }
+        });
+      }
+      weekVisits.sort((a, b) => String(a.milestone.due).localeCompare(String(b.milestone.due)));
+      const weekTotal = weekVisits.length;
+      const weekPending = weekVisits.filter((v) => !v.milestone.completed).length;
+
+      return res.json({
+        ...basePayload,
+        summary: {
+          customers: jobStats.total,
+          messages: msgStats.total,
+          sentMessages: msgStats.totalSent,
+          pendingMessages: msgStats.queuePending,
+          reviewMessages: msgStats.queueReview,
+        },
+        stats: { jobs: jobStats, messages: msgStats },
+        notifications,
+        overview: {
+          week,
+          weekTotal,
+          weekPending,
+          weekDone: weekTotal - weekPending,
+          weekVisits,
+          latestJobs,
+          latestMessages: latestQueueMsgs,
+        },
+        jobs: weekJobs,
+        messages: latestQueueMsgs,
+      });
+    }
+
+    if (scope === 'customers' || scope === 'maintenance') {
+      const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+      const defaultLimit = scope === 'customers' ? 25 : 20;
+      const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || defaultLimit), 10) || defaultLimit));
+      const service = String(req.query.service || 'ALL').trim();
+      const tenure = String(req.query.tenure || 'ALL').trim();
+      const maintStatus = String(req.query.status || 'ALL').trim().toUpperCase();
+
+      const andConds = [];
+      const searchCond = buildJobSearchFilter(req.query.q);
+      if (searchCond) andConds.push(searchCond);
+      if (service !== 'ALL') andConds.push({ service });
+
+      if (scope === 'customers') {
+        if (tenure !== 'ALL' && ['0', '3', '5'].includes(tenure)) {
+          andConds.push({ years: Number(tenure) });
+        }
+      } else {
+        andConds.push({ years: { $gt: 0 } });
+        if (maintStatus === 'COMPLETED') {
+          andConds.push({ 'maintenance.completed': true });
+        } else if (maintStatus === 'PENDING') {
+          andConds.push({ 'maintenance.completed': false });
+        }
+      }
+
+      const filter = andConds.length === 0 ? {} : andConds.length === 1 ? andConds[0] : { $and: andConds };
+      const total = await jobs.countDocuments(filter);
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const safePage = Math.min(page, totalPages);
+      const pageJobs = await jobs
+        .find(filter, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .skip((safePage - 1) * limit)
+        .limit(limit)
+        .toArray();
+
+      return res.json({
+        ...basePayload,
+        summary: {
+          customers: jobStats.total,
+          messages: msgStats.total,
+          sentMessages: msgStats.totalSent,
+          pendingMessages: msgStats.queuePending,
+          reviewMessages: msgStats.queueReview,
+        },
+        stats: { jobs: jobStats, messages: msgStats },
+        notifications,
+        pagination: { page: safePage, limit, total, totalPages },
+        jobs: pageJobs,
+        messages: [],
+      });
+    }
+
+    if (scope === 'messages') {
+      const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+      const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '40'), 10) || 40));
+      const status = String(req.query.status || 'ALL').trim();
+      const dateFilter = String(req.query.dateFilter || 'ALL').trim().toUpperCase();
+      const customDate = String(req.query.sentDate || '').trim();
+      const q = String(req.query.q || '').trim().slice(0, 120);
+
+      const andConds = [
+        { $or: [{ status: { $ne: 'pending' } }, { due: { $lte: pendingHorizon } }] },
+      ];
+      if (status !== 'ALL' && ['sent', 'pending', 'sending', 'review', 'cancelled'].includes(status)) {
+        andConds.push({ status });
+      }
+
+      let targetIstDate = '';
+      if (dateFilter === 'TODAY') targetIstDate = today;
+      else if (dateFilter === 'YESTERDAY') targetIstDate = shiftIsoDate(today, -1);
+      else if (dateFilter === 'CUSTOM' && ISO_DATE_RE.test(customDate)) targetIstDate = customDate;
+
+      if (targetIstDate) {
+        const startUtc = new Date(`${targetIstDate}T00:00:00+05:30`);
+        if (Number.isFinite(startUtc.getTime())) {
+          const endUtc = new Date(startUtc.getTime() + 86400000);
+          andConds.push({
+            sentAt: { $gte: startUtc.toISOString(), $lt: endUtc.toISOString() },
+          });
+        }
+      }
+
+      if (q) {
+        const rx = new RegExp(escapeRegex(q), 'i');
+        const msgOr = [
+          { text: rx },
+          { phone: rx },
+          { due: rx },
+          { status: rx },
+          { customerName: rx },
+        ];
+        const digits = q.replace(/\D/g, '');
+        if (digits.length >= 2) {
+          msgOr.push({ phone: new RegExp(escapeRegex(digits)) });
+        }
+        const jobFilter = buildJobSearchFilter(q);
+        if (jobFilter) {
+          const matchedJobs = await jobs
+            .find(jobFilter, { projection: { _id: 0, id: 1 } })
+            .limit(500)
+            .toArray();
+          const matchedJobIds = matchedJobs.map((j) => j.id).filter(Boolean);
+          if (matchedJobIds.length) {
+            msgOr.push({ jobId: { $in: matchedJobIds } });
+          }
+        }
+        andConds.push({ $or: msgOr });
+      }
+
+      const filter = andConds.length === 1 ? andConds[0] : { $and: andConds };
+      const total = await messages.countDocuments(filter);
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const safePage = Math.min(page, totalPages);
+      const pageMsgs = await messages
+        .find(filter, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .skip((safePage - 1) * limit)
+        .limit(limit)
+        .toArray();
+
+      const pageJobIds = [...new Set(pageMsgs.map((m) => m.jobId).filter(Boolean))];
+      const pageJobs = pageJobIds.length
+        ? await jobs
+            .find(
+              { id: { $in: pageJobIds } },
+              { projection: { _id: 0, id: 1, name: 1, phone: 1, vehicle: 1, plate: 1 } }
+            )
+            .toArray()
+        : [];
+      const jobById = new Map(pageJobs.map((j) => [j.id, j]));
+      const enrichedMsgs = pageMsgs.map((m) => {
+        const j = jobById.get(m.jobId);
+        return j
+          ? {
+              ...m,
+              customerName: m.customerName || j.name,
+              vehicle: j.vehicle,
+              plate: j.plate,
+              phone: m.phone || j.phone,
+            }
+          : m;
+      });
+
+      return res.json({
+        ...basePayload,
+        summary: {
+          customers: jobStats.total,
+          messages: msgStats.total,
+          sentMessages: msgStats.totalSent,
+          pendingMessages: msgStats.queuePending,
+          reviewMessages: msgStats.queueReview,
+        },
+        stats: { jobs: jobStats, messages: msgStats },
+        notifications,
+        pagination: { page: safePage, limit, total, totalPages },
+        jobs: [],
+        messages: enrichedMsgs,
+      });
+    }
+
+    const [jobList, msgList] = await Promise.all([
+      jobs.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
+      messages.find({}, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
+    ]);
+    res.json({
+      ...basePayload,
       summary: {
         customers: jobList.length,
         messages: msgList.length,
@@ -1029,6 +1542,7 @@ app.post('/api/whatsapp/flush', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const result = await wa.processQueue();
+    if (result?.sent || result?.review) await bumpDataVersion();
     res.json({ ok: true, ...result });
   } catch (err) {
     console.error('WhatsApp flush error:', err.message);
@@ -1226,6 +1740,7 @@ app.post('/api/jobs', async (req, res) => {
     await jobs.insertOne({ ...job });
     await messages.insertMany(msgDocs.map((m) => ({ ...m })));
     await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
+    await bumpDataVersion();
     res.json(job);
   } catch (err) {
     console.error('Create job error:', err.message);
@@ -1365,6 +1880,7 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
     }
 
     await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Update job error:', err.message);
@@ -1388,6 +1904,7 @@ app.post('/api/jobs/:id/delete', validateSafeId, async (req, res) => {
     const deleted = await jobs.deleteOne({ id: req.params.id });
     if (!deleted.deletedCount) return res.sendStatus(404);
     triggerQueueProcessing();
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Delete job error:', err.message);
@@ -1405,6 +1922,7 @@ app.post('/api/jobs/:id/optout', validateSafeId, async (req, res) => {
       { jobId: req.params.id, status: 'pending' },
       { $set: { status: 'cancelled' } }
     );
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Opt-out error:', err.message);
@@ -1423,6 +1941,7 @@ app.post('/api/jobs/:id/optin', validateSafeId, async (req, res) => {
       { $set: { status: 'pending' }, $unset: { error: '' } }
     );
     await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Opt-in error:', err.message);
@@ -1459,6 +1978,7 @@ app.post('/api/jobs/:id/complete', validateSafeId, async (req, res) => {
       { $set: setFields }
     );
     if (!upd.matchedCount) return res.sendStatus(404);
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Complete maintenance error:', err.message);
@@ -1522,6 +2042,7 @@ app.post('/api/jobs/:id/work', validateSafeId, async (req, res) => {
         );
 
     if (!result.matchedCount) return res.sendStatus(404);
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Save additional vehicle work error:', err.message);
@@ -1539,6 +2060,7 @@ app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
     );
     if (!upd.matchedCount) return res.sendStatus(400);
     await triggerQueueProcessing({ awaitOnVercelMs: 12000 });
+    await bumpDataVersion();
     res.json({ ok: true });
   } catch (err) {
     console.error('Retry message error:', err.message);

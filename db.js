@@ -70,9 +70,16 @@ async function ensureIndexes(db) {
     cache.indexesPromise = Promise.all([
       db.collection('jobs').createIndex({ id: 1 }, { unique: true }),
       db.collection('jobs').createIndex({ createdAt: 1 }),
+      db.collection('jobs').createIndex({ createdAt: -1 }),
+      db.collection('jobs').createIndex({ service: 1, years: 1 }),
+      db.collection('jobs').createIndex({ years: 1, createdAt: -1 }),
+      db.collection('jobs').createIndex({ 'maintenance.due': 1, 'maintenance.completed': 1 }),
       db.collection('messages').createIndex({ id: 1 }, { unique: true }),
       db.collection('messages').createIndex({ jobId: 1 }),
       db.collection('messages').createIndex({ status: 1, due: 1 }),
+      db.collection('messages').createIndex({ status: 1, createdAt: -1 }),
+      db.collection('messages').createIndex({ createdAt: -1 }),
+      db.collection('messages').createIndex({ sentAt: -1 }),
       db.collection('login_attempts').createIndex({ ip: 1 }, { unique: true }),
       db.collection('login_attempts').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
       db.collection('sessions').createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
@@ -111,25 +118,48 @@ function saveJsonStore() {
   fs.renameSync(JSON_FILE + '.tmp', JSON_FILE);
 }
 
+function matchesCondition(val, cond) {
+  if (cond instanceof RegExp) {
+    return cond.test(String(val ?? ''));
+  }
+  if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
+    if ('$regex' in cond) {
+      const rx = cond.$regex instanceof RegExp ? cond.$regex : new RegExp(cond.$regex, cond.$options || '');
+      if (!rx.test(String(val ?? ''))) return false;
+    }
+    if ('$lte' in cond && !(String(val ?? '') <= String(cond.$lte))) return false;
+    if ('$lt' in cond && !(String(val ?? '') < String(cond.$lt))) return false;
+    if ('$gte' in cond && !(String(val ?? '') >= String(cond.$gte))) return false;
+    if ('$gt' in cond && !(String(val ?? '') > String(cond.$gt))) return false;
+    if ('$in' in cond && !cond.$in.includes(val)) return false;
+    if ('$nin' in cond && cond.$nin.includes(val)) return false;
+    if ('$ne' in cond && val === cond.$ne) return false;
+    return true;
+  }
+  return val === cond;
+}
+
 function matchesFilter(doc, filter = {}) {
   return Object.entries(filter).every(([key, cond]) => {
+    if (key === '$or' && Array.isArray(cond)) {
+      return cond.some((sub) => matchesFilter(doc, sub));
+    }
+    if (key === '$and' && Array.isArray(cond)) {
+      return cond.every((sub) => matchesFilter(doc, sub));
+    }
+    if (key === 'maintenance' && cond && typeof cond === 'object' && cond.$elemMatch) {
+      return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => matchesFilter(m, cond.$elemMatch));
+    }
     if (key === 'maintenance.due') {
-      return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => m.due === cond);
+      return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => matchesCondition(m.due, cond));
+    }
+    if (key === 'maintenance.completed') {
+      return Array.isArray(doc.maintenance) && doc.maintenance.some((m) => matchesCondition(m.completed, cond));
     }
     if (key === 'workHistory.id') {
-      return Array.isArray(doc.workHistory) && doc.workHistory.some((w) => w.id === cond);
+      return Array.isArray(doc.workHistory) && doc.workHistory.some((w) => matchesCondition(w.id, cond));
     }
-    const val = doc[key];
-    if (cond instanceof RegExp) {
-      return cond.test(String(val || ''));
-    }
-    if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
-      if ('$lte' in cond && !(String(val || '') <= String(cond.$lte))) return false;
-      if ('$in' in cond && !cond.$in.includes(val)) return false;
-      if ('$ne' in cond && val === cond.$ne) return false;
-      return true;
-    }
-    return val === cond;
+    return matchesCondition(doc[key], cond);
   });
 }
 
@@ -167,6 +197,8 @@ function makeJsonCollection(key) {
   return {
     find(filter = {}) {
       let items = getArr().filter((d) => matchesFilter(d, filter)).map((d) => ({ ...d }));
+      let skipCount = 0;
+      let limitCount = 0;
       return {
         sort(sortSpec = {}) {
           const entries = Object.entries(sortSpec);
@@ -180,10 +212,22 @@ function makeJsonCollection(key) {
           });
           return this;
         },
+        skip(n = 0) {
+          skipCount = Math.max(0, Number(n) || 0);
+          return this;
+        },
+        limit(n = 0) {
+          limitCount = Math.max(0, Number(n) || 0);
+          return this;
+        },
         async toArray() {
-          return items;
+          const sliced = skipCount ? items.slice(skipCount) : items;
+          return limitCount > 0 ? sliced.slice(0, limitCount) : sliced;
         },
       };
+    },
+    async countDocuments(filter = {}) {
+      return getArr().filter((d) => matchesFilter(d, filter)).length;
     },
     async findOne(filter = {}) {
       const found = getArr().find((d) => matchesFilter(d, filter));

@@ -1177,6 +1177,12 @@ function createWhatsAppManager({
         await rt.authWriteChain.catch(() => {});
         closeCurrentSocket();
       }
+      if ((sent > 0 || review > 0) && setSetting) {
+        await setSetting('sync_meta', {
+          version: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
     } catch (err) {
       logBridgeError('Queue processing error', err);
     } finally {
