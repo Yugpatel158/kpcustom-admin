@@ -25,7 +25,7 @@ const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const HAS_AUTH_CONFIG = Boolean(process.env.ADMIN_PASSWORD && process.env.SESSION_SECRET);
-if (!IS_VERCEL && !HAS_AUTH_CONFIG) {
+if (!IS_VERCEL && !IS_RENDER && !HAS_AUTH_CONFIG) {
   throw new Error('Set ADMIN_PASSWORD and SESSION_SECRET in environment variables.');
 }
 
@@ -33,7 +33,7 @@ function getMissingEnvNames() {
   const missing = [];
   if (!process.env.ADMIN_PASSWORD) missing.push('ADMIN_PASSWORD');
   if (!process.env.SESSION_SECRET) missing.push('SESSION_SECRET');
-  if (IS_VERCEL && !hasMongoUri()) missing.push('MONGODB_URI');
+  if ((IS_VERCEL || IS_RENDER) && !hasMongoUri()) missing.push('MONGODB_URI');
   return missing;
 }
 
@@ -163,7 +163,7 @@ const sessionConfig = {
   cookie: {
     httpOnly: true,
     sameSite: 'lax',
-    secure: IS_VERCEL ? true : 'auto',
+    secure: IS_VERCEL || IS_RENDER ? true : 'auto',
     maxAge: SESSION_TTL_SECONDS * 1000,
   },
 };
@@ -432,7 +432,7 @@ function anniversary(date, n) {
 }
 
 function requireDbConfig(res) {
-  if (IS_VERCEL && !hasMongoUri()) {
+  if ((IS_VERCEL || IS_RENDER) && !hasMongoUri()) {
     res.status(503).json({
       error: 'Database not configured.',
     });
@@ -1549,13 +1549,14 @@ app.post('/api/messages/:id/retry', validateSafeId, async (req, res) => {
 // Public login & authenticated studio views
 app.get('/', (req, res) => {
   const missingEnv = getMissingEnvNames();
-  if (IS_VERCEL && missingEnv.length) {
+  if ((IS_VERCEL || IS_RENDER) && missingEnv.length) {
+    const hostLabel = IS_RENDER ? 'Render' : 'Vercel';
     setNoStore(res);
     return res
       .status(503)
       .type('html')
       .send(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Required — KPCustom</title><link rel="stylesheet" href="/styles.css"></head><body><main class="login-stage"><div class="studio-card" style="max-width:540px;width:100%;"><h1>Vercel Environment Setup Required</h1><p class="card-desc" style="margin-top:8px;">Add these Environment Variables in Vercel Project Settings &rarr; Environment Variables (Production), then Redeploy:</p><ul style="margin:14px 0 0;padding-left:20px;font-family:var(--font-mono);font-size:13px;">${missingEnv
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Setup Required — KPCustom</title><link rel="stylesheet" href="/styles.css"></head><body><main class="login-stage"><div class="studio-card" style="max-width:540px;width:100%;"><h1>${hostLabel} Environment Setup Required</h1><p class="card-desc" style="margin-top:8px;">Add these Environment Variables in ${hostLabel} Service Settings &rarr; Environment, then Redeploy:</p><ul style="margin:14px 0 0;padding-left:20px;font-family:var(--font-mono);font-size:13px;">${missingEnv
           .map((k) => `<li>${k}</li>`)
           .join('')}</ul></div></main></body></html>`
       );
@@ -1615,17 +1616,39 @@ app.use((req, res) => {
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT || 3000);
-  const HOST = process.env.HOST || '127.0.0.1';
-  wa.init();
-  app.listen(PORT, HOST, () => {
+  const HOST = process.env.HOST || (IS_RENDER ? '0.0.0.0' : '127.0.0.1');
+  const missingEnv = getMissingEnvNames();
+  if (IS_RENDER && missingEnv.length) {
+    console.error(`Render configuration warning — missing environment variables: ${missingEnv.join(', ')}`);
+  }
+  if (!IS_RENDER || hasMongoUri()) {
+    wa.init().catch((err) => {
+      console.error('WhatsApp init error:', formatMongoError(err));
+    });
+  }
+  const httpServer = app.listen(PORT, HOST, () => {
     const rawUri = String(process.env.MONGODB_URI || '').trim();
     const modeLabel = hasMongoUri()
       ? 'MongoDB Atlas'
       : rawUri
       ? 'Local JSON (replace <db_password> in .env to enable MongoDB Atlas)'
       : 'Local JSON (data.json — add MONGODB_URI in .env for Atlas)';
-    console.log(`http://localhost:${PORT} [${modeLabel}]`);
+    const displayHost = HOST === '0.0.0.0' ? '0.0.0.0' : 'localhost';
+    console.log(`http://${displayHost}:${PORT} [${modeLabel}, env=${RUNTIME_ENVIRONMENT}]`);
   });
+
+  const gracefulShutdown = async (signal) => {
+    console.log(`Received ${signal}, shutting down cleanly...`);
+    const forceTimer = setTimeout(() => process.exit(0), 8000);
+    forceTimer.unref?.();
+    await Promise.allSettled([
+      new Promise((resolve) => httpServer.close(() => resolve())),
+      wa.shutdown(),
+    ]);
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 app.wa = wa;

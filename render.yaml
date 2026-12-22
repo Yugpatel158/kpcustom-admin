@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: kpcustom-admin-api
+    name: kpcustom-admin
     runtime: node
     plan: free
     buildCommand: npm ci

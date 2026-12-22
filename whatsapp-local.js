@@ -71,6 +71,8 @@ function createWhatsAppManager({
       lastBridgeErrorAt: 0,
       queueTimer: null,
       reconnectTimer: null,
+      reconnectAttempts: 0,
+      shuttingDown: false,
       authWriteChain: Promise.resolve(),
       instanceId: `${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
     };
@@ -642,6 +644,7 @@ function createWhatsAppManager({
         }
 
         if (connection === 'open') {
+          rt.reconnectAttempts = 0;
           state.creds.registered = true;
           if (isVercel) {
             emitUpdate('status', { status: 'Syncing session' });
@@ -694,7 +697,16 @@ function createWhatsAppManager({
           const statusCode = lastDisconnect?.error?.output?.statusCode;
           const msg = String(lastDisconnect?.error?.message || '');
 
+          if (rt.shuttingDown) {
+            closeCurrentSocket();
+            return;
+          }
+
           if (statusCode === DisconnectReason.restartRequired) {
+            if (rt.reconnectTimer) {
+              clearTimeout(rt.reconnectTimer);
+              rt.reconnectTimer = null;
+            }
             await setState({
               status: 'Syncing session',
               qr: null,
@@ -728,17 +740,29 @@ function createWhatsAppManager({
             state.creds.registered = true;
             await saveCreds();
             if (!isVercel) {
+              if (rt.reconnectTimer) {
+                clearTimeout(rt.reconnectTimer);
+                rt.reconnectTimer = null;
+              }
+              const isConflict = statusCode === DisconnectReason.connectionReplaced || statusCode === 440;
+              const delayMs = isConflict
+                ? 30000
+                : Math.min(60000, 3000 * Math.pow(2, Math.min(rt.reconnectAttempts || 0, 4)));
+              rt.reconnectAttempts = (rt.reconnectAttempts || 0) + 1;
               await setState({
                 status: 'Syncing session',
                 qr: null,
                 qrGeneratedAt: null,
-                lastError: null,
+                lastError: isConflict
+                  ? 'Another WhatsApp session connected; waiting before reconnecting.'
+                  : null,
               });
               rt.reconnectTimer = setTimeout(() => {
-                if (rt.generation === myGen) {
+                rt.reconnectTimer = null;
+                if (!rt.shuttingDown && rt.generation === myGen) {
                   spawn().catch((err) => logBridgeError('WhatsApp reconnect error', err));
                 }
-              }, 3000);
+              }, delayMs);
               rt.reconnectTimer.unref?.();
             } else {
               await releaseSocketLock();
@@ -1196,6 +1220,7 @@ function createWhatsAppManager({
   }
 
   async function init() {
+    rt.shuttingDown = false;
     try {
       const { messages } = await getCollections();
       await messages.updateMany({ status: 'sending' }, { $set: { status: 'pending' } });
@@ -1224,6 +1249,21 @@ function createWhatsAppManager({
     }
   }
 
+  async function shutdown() {
+    rt.shuttingDown = true;
+    rt.generation += 1;
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+    if (rt.queueTimer) {
+      clearInterval(rt.queueTimer);
+      rt.queueTimer = null;
+    }
+    closeCurrentSocket();
+    await Promise.race([rt.authWriteChain.catch(() => {}), sleep(3000)]);
+  }
+
   return {
     getState: () => ({
       status: rt.status,
@@ -1240,6 +1280,7 @@ function createWhatsAppManager({
     disconnect,
     processQueue,
     init,
+    shutdown,
   };
 }
 
