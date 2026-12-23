@@ -152,6 +152,204 @@ function clearCachedState() {
   } catch {}
 }
 
+const studioSelectRegistry = new WeakMap();
+let activeStudioSelect = null;
+
+function closeStudioSelect(restoreFocus = false) {
+  if (!activeStudioSelect) return;
+  const inst = activeStudioSelect;
+  activeStudioSelect = null;
+  inst.root.classList.remove('open');
+  inst.trigger.setAttribute('aria-expanded', 'false');
+  inst.menu.hidden = true;
+  inst.backdrop.hidden = true;
+  if (inst.menu.parentNode === document.body) {
+    inst.root.append(inst.backdrop, inst.menu);
+  }
+  document.body.classList.remove('studio-select-modal-open');
+  if (restoreFocus) inst.trigger.focus();
+}
+
+function syncStudioSelect(selectEl) {
+  if (!selectEl) return;
+  const inst = studioSelectRegistry.get(selectEl);
+  if (!inst) return;
+
+  const options = Array.from(selectEl.options);
+  const selectedOpt = options.find((opt) => opt.value === selectEl.value) || options.find((opt) => opt.selected);
+  const isPlaceholder = !selectedOpt || selectedOpt.disabled || selectedOpt.value === '';
+
+  inst.labelEl.textContent = selectedOpt ? selectedOpt.textContent.trim() : 'Select an option';
+  inst.trigger.classList.toggle('is-placeholder', isPlaceholder);
+  inst.trigger.classList.toggle('is-invalid', selectEl.classList.contains('is-invalid'));
+
+  const tagText = !isPlaceholder && selectedOpt?.dataset?.tag ? selectedOpt.dataset.tag : '';
+  const tagTone = !isPlaceholder && selectedOpt?.dataset?.tone ? selectedOpt.dataset.tone : '';
+  if (tagText) {
+    inst.triggerTag.textContent = tagText;
+    inst.triggerTag.dataset.tone = tagTone;
+    inst.triggerTag.hidden = false;
+  } else {
+    inst.triggerTag.hidden = true;
+    inst.triggerTag.textContent = '';
+  }
+
+  inst.list.innerHTML = options
+    .filter((opt) => !(opt.disabled && opt.value === ''))
+    .map((opt) => {
+      const selected = opt.value === selectEl.value && opt.value !== '';
+      const disabled = opt.disabled;
+      const optTag = opt.dataset?.tag || '';
+      const optTone = opt.dataset?.tone || '';
+      return `
+        <button
+          type="button"
+          class="studio-select-option${selected ? ' is-selected' : ''}"
+          role="option"
+          data-value="${esc(opt.value)}"
+          aria-selected="${selected ? 'true' : 'false'}"
+          ${disabled ? 'disabled' : ''}
+        >
+          <span class="studio-option-main">
+            <span class="studio-option-label">${esc(opt.textContent.trim())}</span>
+            ${optTag ? `<span class="studio-option-tag" data-tone="${esc(optTone)}">${esc(optTag)}</span>` : ''}
+          </span>
+          <span class="studio-option-radio" aria-hidden="true"></span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function initStudioSelect(selectEl) {
+  if (!selectEl || studioSelectRegistry.has(selectEl)) return;
+
+  const title = selectEl.dataset.studioTitle || 'Select an option';
+  const root = document.createElement('div');
+  root.className = 'studio-select';
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'studio-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+
+  const labelWrap = document.createElement('span');
+  labelWrap.className = 'studio-select-trigger-value';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'studio-select-trigger-text';
+  const triggerTag = document.createElement('span');
+  triggerTag.className = 'studio-option-tag';
+  triggerTag.hidden = true;
+  labelWrap.append(labelEl, triggerTag);
+
+  const chevron = document.createElement('span');
+  chevron.className = 'studio-select-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>';
+  trigger.append(labelWrap, chevron);
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'studio-select-backdrop';
+  backdrop.hidden = true;
+
+  const menu = document.createElement('div');
+  menu.className = 'studio-select-menu';
+  menu.hidden = true;
+
+  const head = document.createElement('div');
+  head.className = 'studio-select-modal-head';
+  head.innerHTML = `
+    <strong>${esc(title)}</strong>
+    <button type="button" class="studio-select-close" aria-label="Close options">&times;</button>
+  `;
+
+  const list = document.createElement('div');
+  list.className = 'studio-select-options';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', title);
+
+  menu.append(head, list);
+  root.append(trigger, backdrop, menu);
+
+  selectEl.classList.add('studio-native-select');
+  selectEl.tabIndex = -1;
+  selectEl.setAttribute('aria-hidden', 'true');
+  selectEl.insertAdjacentElement('afterend', root);
+
+  const inst = { selectEl, root, trigger, labelEl, triggerTag, backdrop, menu, list };
+  studioSelectRegistry.set(selectEl, inst);
+  syncStudioSelect(selectEl);
+
+  const openMenu = () => {
+    if (activeStudioSelect && activeStudioSelect !== inst) {
+      closeStudioSelect(false);
+    }
+    syncStudioSelect(selectEl);
+    activeStudioSelect = inst;
+    root.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const isMobileModal = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+    if (isMobileModal) {
+      document.body.append(backdrop, menu);
+      document.body.classList.add('studio-select-modal-open');
+    }
+    backdrop.hidden = false;
+    menu.hidden = false;
+    const selectedBtn = list.querySelector('.studio-select-option.is-selected');
+    selectedBtn?.scrollIntoView({ block: 'nearest' });
+  };
+
+  trigger.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeStudioSelect === inst) closeStudioSelect(false);
+    else openMenu();
+  });
+
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (activeStudioSelect !== inst) openMenu();
+    }
+  });
+
+  backdrop.addEventListener('click', () => closeStudioSelect(false));
+  head.querySelector('.studio-select-close')?.addEventListener('click', () => closeStudioSelect(true));
+
+  list.addEventListener('click', (e) => {
+    const optBtn = e.target.closest('.studio-select-option');
+    if (!optBtn || optBtn.disabled) return;
+    const val = optBtn.dataset.value;
+    selectEl.value = val;
+    closeStudioSelect(true);
+    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    syncStudioSelect(selectEl);
+  });
+
+  selectEl.addEventListener('change', () => syncStudioSelect(selectEl));
+}
+
+document.addEventListener('click', (e) => {
+  if (
+    activeStudioSelect &&
+    !activeStudioSelect.root.contains(e.target) &&
+    !activeStudioSelect.menu.contains(e.target)
+  ) {
+    closeStudioSelect(false);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeStudioSelect) {
+    e.stopImmediatePropagation();
+    closeStudioSelect(true);
+  }
+});
+
+document.querySelectorAll('select[data-studio-title]').forEach((el) => initStudioSelect(el));
+
 async function savePrefs(prefs) {
   const clean = cleanPrefs(prefs);
   const res = await api('prefs', clean);
@@ -1744,6 +1942,8 @@ function syncServiceControls(serviceVal = '', yearsVal = '') {
       ? 'Save & queue one-time message'
       : 'Save & queue notification';
   }
+  syncStudioSelect($('serviceSelect'));
+  syncStudioSelect($('yearsSelect'));
   updateAddCustomerPreview();
 }
 
@@ -1999,7 +2199,10 @@ function setFieldError(form, fieldName, message = '') {
     return;
   }
   const input = form.querySelector(`[name="${fieldName}"]`);
-  if (input) input.classList.toggle('is-invalid', Boolean(message));
+  if (input) {
+    input.classList.toggle('is-invalid', Boolean(message));
+    if (input.tagName === 'SELECT') syncStudioSelect(input);
+  }
 }
 
 function validateAddCustomerForm(form, { requireConsent = true } = {}) {
@@ -2379,6 +2582,8 @@ function syncEditCustomerService(form, serviceChanged = false) {
       ? `${SERVICE_OPTIONS[service] || 'This service'} is a one-time service.`
       : 'Select a service package above.';
   }
+  syncStudioSelect(form.elements.service);
+  syncStudioSelect(form.elements.years);
 }
 
 if ($('editPhoneInput')) {
@@ -2760,6 +2965,7 @@ if ($('profileForm')) {
     const prefs = getPrefs();
     $('prefAdvisorName').value = prefs.advisorName;
     $('prefDefaultYears').value = prefs.defaultYears;
+    syncStudioSelect($('prefDefaultYears'));
   };
   fillProfileForm();
   window.__fillProfileForm = fillProfileForm; // refreshed after the database prefs load / change
