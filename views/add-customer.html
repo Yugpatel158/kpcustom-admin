@@ -167,15 +167,15 @@
 
               <label class="full">
                 <span>Service package <span style="color:var(--rose);">*</span></span>
-                <select name="service" id="serviceSelect" required>
+                <select name="service" id="serviceSelect" data-studio-title="Select a service package" required>
                   <option value="" disabled selected>Select a service package</option>
-                  <option value="CeramicCoating">Ceramic Coating</option>
-                  <option value="Coating">Graphene Coating</option>
-                  <option value="BoropheneCoating">Borophene Coating</option>
-                  <option value="PPF">Paint Protection Film (PPF)</option>
-                  <option value="Wrap">Vinyl Wraps — One-time service</option>
-                  <option value="Restoration">Restoration — One-time service</option>
-                  <option value="DentingPainting">Denting / Painting — One-time service</option>
+                  <option value="CeramicCoating" data-tag="3 / 5 Yr Care" data-tone="care">Ceramic Coating</option>
+                  <option value="Coating" data-tag="3 / 5 Yr Care" data-tone="care">Graphene Coating</option>
+                  <option value="BoropheneCoating" data-tag="3 / 5 Yr Care" data-tone="care">Borophene Coating</option>
+                  <option value="PPF" data-tag="3 / 5 Yr Care" data-tone="care">Paint Protection Film (PPF)</option>
+                  <option value="Wrap" data-tag="One-time" data-tone="onetime">Vinyl Wraps</option>
+                  <option value="Restoration" data-tag="One-time" data-tone="onetime">Restoration</option>
+                  <option value="DentingPainting" data-tag="One-time" data-tone="onetime">Denting / Painting</option>
                 </select>
                 <span class="field-error" data-error-for="service"></span>
               </label>
@@ -190,11 +190,10 @@
                 <label for="yearsSelect">
                   <span>Annual maintenance tenure <span id="tenureRequiredMark" style="color:var(--rose);">*</span></span>
                 </label>
-                <select name="years" id="yearsSelect" required>
+                <select name="years" id="yearsSelect" data-studio-title="Annual maintenance tenure" required>
                   <option value="" disabled selected>Choose tenure</option>
-                  <option value="0">No annual maintenance</option>
-                  <option value="3">3 years</option>
-                  <option value="5">5 years</option>
+                  <option value="3" data-tag="3 Annual Visits" data-tone="care">3 years</option>
+                  <option value="5" data-tag="5 Annual Visits" data-tone="care">5 years</option>
                 </select>
                 <span id="tenureHelp" class="label-hint"></span>
                 <span class="field-error" data-error-for="years"></span>

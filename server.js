@@ -668,7 +668,7 @@ app.post('/api/change-password', async (req, res) => {
 function normalizePrefs(doc) {
   if (!doc || typeof doc !== 'object') return null;
   const advisorName = String(doc.advisorName || '').trim().slice(0, 40);
-  const defaultYears = ['0', '3', '5'].includes(String(doc.defaultYears)) ? String(doc.defaultYears) : '0';
+  const defaultYears = ['3', '5'].includes(String(doc.defaultYears)) ? String(doc.defaultYears) : '3';
   return { advisorName: advisorName || 'Studio Admin', defaultYears };
 }
 
@@ -1358,7 +1358,7 @@ app.get('/api/customers/export', async (req, res) => {
       const maintProgress = maintList.length ? `${doneMaint} / ${maintList.length}` : '-';
       const extraWorkCount = Array.isArray(j.workHistory) ? j.workHistory.length : 0;
       const serviceLabel = SERVICE_LABELS[j.service] || String(j.service || '');
-      const tenureLabel = years === 0 ? 'No annual maintenance' : `${years} Years`;
+      const tenureLabel = years === 0 ? 'One-time' : `${years} Years`;
 
       serviceCounts.set(serviceLabel, (serviceCounts.get(serviceLabel) || 0) + 1);
       if (j.consent) activeWaCount += 1;
@@ -1396,7 +1396,7 @@ app.get('/api/customers/export', async (req, res) => {
       ['Opted Out', optedOutCount],
       ['5 Years Tenure', tenure5Count],
       ['3 Years Tenure', tenure3Count],
-      ['No Annual Maintenance', tenure0Count],
+      ['One-time Services', tenure0Count],
       ['', ''],
       ['Service Breakdown', 'Customers'],
       ...[...serviceCounts.entries()].sort((a, b) => b[1] - a[1]),
