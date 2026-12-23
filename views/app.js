@@ -743,18 +743,6 @@ function updateSharedHeader() {
                     <small>${esc(notification.time)}</small>
                   </span>
                 </a>
-                <div class="notification-item-actions">
-                  ${
-                    notification.read
-                      ? ''
-                      : `<button type="button" class="notification-action-btn" data-notif-action="read" data-notif-id="${esc(notification.id)}" title="Mark as read" aria-label="Mark as read">
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                         </button>`
-                  }
-                  <button type="button" class="notification-action-btn is-delete" data-notif-action="delete" data-notif-id="${esc(notification.id)}" title="Delete notification" aria-label="Delete notification">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-                  </button>
-                </div>
               </div>
             `
           )
