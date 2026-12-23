@@ -205,19 +205,28 @@ async function triggerQueueProcessing({ awaitOnVercelMs = 0 } = {}) {
 }
 
 const ONE_TIME_SERVICE = 'DentingPainting';
-const SERVICE_LABELS = {
+const ONE_TIME_SERVICES = ['Wrap', 'Restoration', ONE_TIME_SERVICE];
+const SERVICES_WITH_REQUIRED_TENURE = ['CeramicCoating', 'Coating', 'BoropheneCoating', 'PPF'];
+const ACTIVE_SERVICE_LABELS = {
+  CeramicCoating: 'Ceramic Coating',
+  Coating: 'Graphene Coating',
+  BoropheneCoating: 'Borophene Coating',
   PPF: 'Paint Protection Film (PPF)',
   Wrap: 'Vinyl Wraps',
-  Coating: 'Graphene Coating',
-  Modification: 'Modification',
   Restoration: 'Restoration',
+  [ONE_TIME_SERVICE]: 'Denting / Painting',
+};
+const LEGACY_SERVICE_LABELS = {
+  Modification: 'Modification',
   BuffingPolishing: 'Buffing & Polishing',
   DeepCleaning: 'Deep Cleaning',
   AccidentalWorks: 'Accidental Works',
   PremiumWash: 'Premium Wash',
-  [ONE_TIME_SERVICE]: 'Denting / Painting',
 };
-const SERVICES_WITH_REQUIRED_TENURE = ['PPF', 'Coating'];
+const SERVICE_LABELS = {
+  ...ACTIVE_SERVICE_LABELS,
+  ...LEGACY_SERVICE_LABELS,
+};
 
 const PROTECTED_PAGES = {
   '/customers': 'customers.html',
@@ -755,6 +764,10 @@ async function getJobStats(jobs, mode) {
     ppf: 0,
     wrap: 0,
     coat: 0,
+    ceramic: 0,
+    graphene: 0,
+    borophene: 0,
+    coatings: 0,
     oneTime: 0,
     otherTenured: 0,
     y3: 0,
@@ -784,9 +797,15 @@ async function getJobStats(jobs, mode) {
     stats.total += count;
     if (svc === 'PPF') stats.ppf += count;
     if (svc === 'Wrap') stats.wrap += count;
-    if (svc === 'Coating') stats.coat += count;
+    if (svc === 'CeramicCoating') stats.ceramic += count;
+    if (svc === 'Coating') {
+      stats.coat += count;
+      stats.graphene += count;
+    }
+    if (svc === 'BoropheneCoating') stats.borophene += count;
+    if (['CeramicCoating', 'Coating', 'BoropheneCoating'].includes(svc)) stats.coatings += count;
     if (yrs === 0) stats.oneTime += count;
-    else if (!['PPF', 'Wrap', 'Coating'].includes(svc)) stats.otherTenured += count;
+    else if (!['CeramicCoating', 'Coating', 'BoropheneCoating', 'PPF'].includes(svc)) stats.otherTenured += count;
     if (yrs === 3) stats.y3 += count;
     if (yrs === 5) stats.y5 += count;
   }
@@ -1573,12 +1592,11 @@ function validateJobInput(body, { requireConsent = true } = {}) {
   let phone = rawPhone.replace(/\D/g, '');
   if (phone.length === 10) phone = '91' + phone;
   const tenureYears = Number(years);
-  const hasValidTenure =
-    service === ONE_TIME_SERVICE
-      ? tenureYears === 0
-      : SERVICES_WITH_REQUIRED_TENURE.includes(service)
-      ? [3, 5].includes(tenureYears)
-      : [0, 3, 5].includes(tenureYears);
+  const hasValidTenure = ONE_TIME_SERVICES.includes(service)
+    ? tenureYears === 0
+    : SERVICES_WITH_REQUIRED_TENURE.includes(service)
+    ? [3, 5].includes(tenureYears)
+    : false;
 
   if (
     name.length < 2 ||
@@ -1587,7 +1605,7 @@ function validateJobInput(body, { requireConsent = true } = {}) {
     vehicle.length > 100 ||
     !/^[A-Z0-9 -]{4,15}$/.test(plate) ||
     !/^91\d{10}$/.test(phone) ||
-    !Object.prototype.hasOwnProperty.call(SERVICE_LABELS, service) ||
+    !Object.prototype.hasOwnProperty.call(ACTIVE_SERVICE_LABELS, service) ||
     !hasValidTenure ||
     !ISO_DATE_RE.test(date) ||
     !Number.isFinite(Date.parse(date)) ||

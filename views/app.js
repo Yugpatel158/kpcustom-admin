@@ -2,21 +2,27 @@ const $ = (id) => document.getElementById(id);
 const PAGE = document.body.dataset.page || 'overview';
 const PREF_KEY = 'xyz_studio_prefs';
 const ONE_TIME_SERVICE = 'DentingPainting';
+const ONE_TIME_SERVICES = ['Wrap', 'Restoration', ONE_TIME_SERVICE];
+const SERVICES_WITH_REQUIRED_TENURE = ['CeramicCoating', 'Coating', 'BoropheneCoating', 'PPF'];
 const SERVICE_OPTIONS = {
-  PPF: 'Paint Protection Film (PPF)',
+  CeramicCoating: 'Ceramic Coating',
   Coating: 'Graphene Coating',
+  BoropheneCoating: 'Borophene Coating',
+  PPF: 'Paint Protection Film (PPF)',
   Wrap: 'Vinyl Wraps',
-  Modification: 'Modification',
   Restoration: 'Restoration',
+  [ONE_TIME_SERVICE]: 'Denting / Painting',
+};
+const LEGACY_SERVICE_NAMES = {
+  Modification: 'Modification',
   BuffingPolishing: 'Buffing & Polishing',
   DeepCleaning: 'Deep Cleaning',
   AccidentalWorks: 'Accidental Works',
   PremiumWash: 'Premium Wash',
-  [ONE_TIME_SERVICE]: 'Denting / Painting',
 };
-const SERVICES_WITH_REQUIRED_TENURE = ['PPF', 'Coating'];
 const SERVICE_DISPLAY_NAMES = {
   ...SERVICE_OPTIONS,
+  ...LEGACY_SERVICE_NAMES,
 };
 
 let state = null;
@@ -496,11 +502,13 @@ function renderOverview() {
 
   const ppfCount = jobStats ? jobStats.ppf : jobs.filter((j) => j.service === 'PPF').length;
   const wrapCount = jobStats ? jobStats.wrap : jobs.filter((j) => j.service === 'Wrap').length;
-  const coatCount = jobStats ? jobStats.coat : jobs.filter((j) => j.service === 'Coating').length;
+  const coatCount = jobStats
+    ? (jobStats.coatings ?? jobStats.coat)
+    : jobs.filter((j) => ['CeramicCoating', 'Coating', 'BoropheneCoating'].includes(j.service)).length;
   const oneTimeCount = jobStats ? jobStats.oneTime : jobs.filter((j) => Number(j.years) === 0).length;
   const otherTenuredCount = jobStats
     ? jobStats.otherTenured
-    : jobs.filter((j) => !['PPF', 'Wrap', 'Coating'].includes(j.service) && Number(j.years) > 0).length;
+    : jobs.filter((j) => !SERVICES_WITH_REQUIRED_TENURE.includes(j.service) && Number(j.years) > 0).length;
 
   if ($('weekRangeLabel')) {
     $('weekRangeLabel').textContent = `Inspections due between ${week.start} and ${week.end} (${weekTotal} total · ${weekPending} pending).`;
@@ -516,7 +524,7 @@ function renderOverview() {
           </span>
         </div>
         <div class="stat-value">${totalCustomers}</div>
-        <div class="stat-foot">${ppfCount} PPF · ${wrapCount} Vinyl Wraps · ${coatCount} Graphene Coating · ${otherTenuredCount} other tenured · ${oneTimeCount} no-tenure</div>
+        <div class="stat-foot">${ppfCount} PPF · ${coatCount} Coatings · ${wrapCount} Wraps · ${oneTimeCount} one-time</div>
       </div>
 
       <div class="stat-card">
@@ -635,22 +643,17 @@ function renderOverview() {
 }
 
 const SERVICE_FULL_NAMES = {
-  PPF: 'Paint Protection Film (PPF)',
-  Wrap: 'Vinyl Wraps',
-  Coating: 'Graphene Coating',
-  Modification: 'Modification',
-  Restoration: 'Restoration',
-  BuffingPolishing: 'Buffing & Polishing',
-  DeepCleaning: 'Deep Cleaning',
-  AccidentalWorks: 'Accidental Works',
-  PremiumWash: 'Premium Wash',
+  ...SERVICE_DISPLAY_NAMES,
+  Wrap: 'Vinyl Wraps (one-time service)',
+  Restoration: 'Restoration (one-time service)',
   [ONE_TIME_SERVICE]: 'Denting / Painting (one-time service)',
 };
 
 const DEFAULT_MAINT_WORK = {
-  PPF: 'PPF edge & seam inspection, pH-neutral wash & hydrophobic top-coat',
-  Wrap: 'Vinyl wrap edge inspection, gentle decontamination & UV sealant',
+  CeramicCoating: 'Ceramic coating gloss check, decontamination wash & SiO2 topper',
   Coating: 'Graphene coating gloss check, decontamination wash & SiO2 topper',
+  BoropheneCoating: 'Borophene coating gloss check, decontamination wash & hydrophobic topper',
+  PPF: 'PPF edge & seam inspection, pH-neutral wash & hydrophobic top-coat',
 };
 
 function askWorkDetails(job, { due = '', existingEntry = null, additional = false } = {}) {
@@ -1313,7 +1316,9 @@ function renderCustomers() {
   if (!container) return;
 
   const SERVICE_NAMES = {
-    ...SERVICE_OPTIONS,
+    ...SERVICE_DISPLAY_NAMES,
+    Wrap: 'One-time Vinyl Wraps',
+    Restoration: 'One-time Restoration',
     [ONE_TIME_SERVICE]: 'One-time Denting / Painting',
   };
 
@@ -1325,7 +1330,10 @@ function renderCustomers() {
   if ($('customerStats')) {
     const ppfCount = jobStats ? jobStats.ppf : allJobs.filter((j) => j.service === 'PPF').length;
     const wrapCount = jobStats ? jobStats.wrap : allJobs.filter((j) => j.service === 'Wrap').length;
-    const coatCount = jobStats ? jobStats.coat : allJobs.filter((j) => j.service === 'Coating').length;
+    const ceramicCount = jobStats ? (jobStats.ceramic || 0) : allJobs.filter((j) => j.service === 'CeramicCoating').length;
+    const grapheneCount = jobStats ? (jobStats.graphene ?? jobStats.coat ?? 0) : allJobs.filter((j) => j.service === 'Coating').length;
+    const boropheneCount = jobStats ? (jobStats.borophene || 0) : allJobs.filter((j) => j.service === 'BoropheneCoating').length;
+    const coatCount = jobStats ? (jobStats.coatings ?? jobStats.coat ?? 0) : ceramicCount + grapheneCount + boropheneCount;
     const oneTimeCount = jobStats ? jobStats.oneTime : allJobs.filter((j) => Number(j.years) === 0).length;
     const y3 = jobStats ? jobStats.y3 : allJobs.filter((j) => Number(j.years) === 3).length;
     const y5 = jobStats ? jobStats.y5 : allJobs.filter((j) => Number(j.years) === 5).length;
@@ -1339,7 +1347,7 @@ function renderCustomers() {
           </span>
         </div>
         <div class="stat-value">${totalAll}</div>
-        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages · ${oneTimeCount} no annual tenure</div>
+        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages · ${oneTimeCount} one-time</div>
       </div>
 
       <div class="stat-card">
@@ -1361,18 +1369,18 @@ function renderCustomers() {
           </span>
         </div>
         <div class="stat-value">${wrapCount}</div>
-        <div class="stat-foot">Vinyl Wraps</div>
+        <div class="stat-foot">Vinyl Wraps (One-time)</div>
       </div>
 
       <div class="stat-card">
         <div class="stat-top">
-          <span class="stat-label">Graphene coating vehicles</span>
+          <span class="stat-label">Coating vehicles</span>
           <span class="stat-icon emerald" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
           </span>
         </div>
         <div class="stat-value">${coatCount}</div>
-        <div class="stat-foot">Graphene Coating</div>
+        <div class="stat-foot">${ceramicCount} Ceramic · ${grapheneCount} Graphene · ${boropheneCount} Borophene</div>
       </div>
     `;
   }
@@ -1630,18 +1638,16 @@ function syncServiceControls(serviceVal = '', yearsVal = '') {
   if (!$('serviceSelect') || !$('yearsSelect')) return;
   const hasService = Object.prototype.hasOwnProperty.call(SERVICE_OPTIONS, serviceVal);
   $('serviceSelect').value = hasService ? serviceVal : '';
-  const fixedOneTime = serviceVal === ONE_TIME_SERVICE;
+  const fixedOneTime = ONE_TIME_SERVICES.includes(serviceVal);
   const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(serviceVal);
-  const allowedYears = requiresTenure ? ['3', '5'] : ['0', '3', '5'];
+  const allowedYears = requiresTenure ? ['3', '5'] : ['0'];
   const selectedYears = !hasService
     ? ''
     : fixedOneTime
     ? '0'
     : allowedYears.includes(String(yearsVal))
     ? String(yearsVal)
-    : requiresTenure
-    ? '3'
-    : '0';
+    : '3';
   $('yearsSelect').value = selectedYears;
   $('yearsSelect').required = requiresTenure;
   if ($('tenureField')) $('tenureField').style.display = !hasService || fixedOneTime ? 'none' : '';
@@ -1652,10 +1658,8 @@ function syncServiceControls(serviceVal = '', yearsVal = '') {
     $('tenureHelp').textContent = !hasService
       ? ''
       : requiresTenure
-      ? 'Required for PPF and Graphene Coating. Choose 3 or 5 years.'
-      : fixedOneTime
-      ? 'Denting / Painting is a one-time service.'
-      : 'Optional. Choose 3 or 5 years to schedule reminders, or no annual maintenance for one-time work.';
+      ? 'Required for Coatings and PPF. Choose 3 or 5 years.'
+      : `${SERVICE_OPTIONS[serviceVal] || 'This service'} is a one-time service.`;
   }
   const isOneTime = selectedYears === '0';
   if ($('consentDescription')) {
@@ -1939,9 +1943,8 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
   const service = String(fd.get('service') || '');
   const date = String(fd.get('date') || '').trim();
   const years = String(fd.get('years') || '');
-  const fixedOneTime = service === ONE_TIME_SERVICE;
+  const fixedOneTime = ONE_TIME_SERVICES.includes(service);
   const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
-  const hasOptionalTenure = years === '' || years === '0' || ['3', '5'].includes(years);
   const customMessage = String(fd.get('customMessage') || '').trim();
   const consent = fd.get('consent') === 'on';
 
@@ -1961,7 +1964,7 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
   if (
     (fixedOneTime && years !== '0') ||
     (requiresTenure && !['3', '5'].includes(years)) ||
-    (!fixedOneTime && !requiresTenure && !hasOptionalTenure)
+    (!fixedOneTime && !requiresTenure)
   ) {
     errors.years = 'Select a valid maintenance tenure.';
   }
@@ -2285,7 +2288,7 @@ function openEditCustomerModal(job) {
 
 function syncEditCustomerService(form, serviceChanged = false) {
   const service = form.elements.service.value;
-  const fixedOneTime = service === ONE_TIME_SERVICE;
+  const fixedOneTime = ONE_TIME_SERVICES.includes(service);
   const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
   const tenureField = $('editCustomerTenureField');
   if (tenureField) tenureField.style.display = fixedOneTime ? 'none' : '';
@@ -2300,13 +2303,15 @@ function syncEditCustomerService(form, serviceChanged = false) {
     if (serviceChanged || !['3', '5'].includes(form.elements.years.value)) {
       form.elements.years.value = '3';
     }
-  } else if (serviceChanged || !['0', '3', '5'].includes(form.elements.years.value)) {
-    form.elements.years.value = '0';
+  } else {
+    form.elements.years.value = '';
   }
   if ($('editTenureHelp')) {
     $('editTenureHelp').textContent = requiresTenure
-      ? 'Required for PPF and Graphene Coating.'
-      : 'Optional. Choose 3 or 5 years to schedule reminders, or no annual maintenance for one-time work.';
+      ? 'Required for Coatings and PPF. Choose 3 or 5 years.'
+      : fixedOneTime
+      ? `${SERVICE_OPTIONS[service] || 'This service'} is a one-time service.`
+      : 'Select a service package above.';
   }
 }
 
