@@ -1616,7 +1616,7 @@ function buildReminderText({ name, vehicle, plate, service, years, yearNum, due 
     ``,
     `Hello ${name},`,
     ``,
-    `Your complimentary *Year ${yearNum} of ${years}* maintenance inspection is due soon:`,
+    `Your *Year ${yearNum} of ${years}* annual maintenance inspection is due soon:`,
     ``,
     `• *Vehicle:* ${vehicle} (${plate})`,
     `• *Service:* ${serviceLabel}`,
@@ -1666,9 +1666,9 @@ function buildWelcomeText({ name, vehicle, plate, service, date, years, note }) 
     `• *Vehicle:* ${vehicle} (${plate})`,
     `• *Service:* ${serviceLabel}`,
     `• *Completion Date:* ${startLabel}`,
-    `• *Care Package:* ${years}-Year Free Annual Maintenance (${years} annual visits)`,
+    `• *Annual Service Plan:* ${years}-Year Annual Maintenance (${years} annual visits)`,
     `• *Coverage Period:* ${startLabel} to ${formatDisplayDate(endDate)}`,
-    `• *First Free Inspection Due:* ${formatDisplayDate(firstDue)}`,
+    `• *First Annual Inspection Due:* ${formatDisplayDate(firstDue)}`,
   ];
   if (note) welcomeLines.push(`• *Studio Note:* ${note}`);
   welcomeLines.push(
