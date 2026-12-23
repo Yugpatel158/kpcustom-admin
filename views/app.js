@@ -85,6 +85,276 @@ function cachePrefs(prefs) {
   } catch {}
 }
 
+const CACHE_SHARED_KEY = 'kpcustom_cache_shared';
+const CACHE_PAGE_PREFIX = 'kpcustom_cache_page_';
+
+function saveCachedState(nextState) {
+  if (!nextState || typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(
+      CACHE_SHARED_KEY,
+      JSON.stringify({
+        status: nextState.status,
+        qr: nextState.qr,
+        qrGeneratedAt: nextState.qrGeneratedAt,
+        account: nextState.account,
+        lastError: nextState.lastError,
+        workerOnline: nextState.workerOnline,
+        prefs: nextState.prefs,
+        notifications: nextState.notifications,
+        storage: nextState.storage,
+        environment: nextState.environment,
+        database: nextState.database,
+      })
+    );
+    const hasSearchOrFilter =
+      (PAGE === 'customers' &&
+        (Boolean($('customerSearch')?.value?.trim()) ||
+          customerServiceFilter !== 'ALL' ||
+          customerTenureFilter !== 'ALL' ||
+          customerPage !== 1)) ||
+      (PAGE === 'maintenance' &&
+        (Boolean($('search')?.value?.trim()) ||
+          serviceFilter !== 'ALL' ||
+          maintenanceStatusFilter !== 'ALL' ||
+          maintenancePage !== 1)) ||
+      (PAGE === 'messages' &&
+        (Boolean($('messageSearch')?.value?.trim()) ||
+          msgFilter !== 'ALL' ||
+          messageDateFilter !== 'ALL' ||
+          messagePage !== 1));
+    if (!hasSearchOrFilter) {
+      sessionStorage.setItem(CACHE_PAGE_PREFIX + PAGE, JSON.stringify(nextState));
+    }
+  } catch {}
+}
+
+function hydrateCachedState() {
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const sharedRaw = sessionStorage.getItem(CACHE_SHARED_KEY);
+    const pageRaw = sessionStorage.getItem(CACHE_PAGE_PREFIX + PAGE);
+    if (!sharedRaw && !pageRaw) return null;
+    const shared = sharedRaw ? JSON.parse(sharedRaw) : {};
+    const pageData = pageRaw ? JSON.parse(pageRaw) : {};
+    return { ...pageData, ...shared };
+  } catch {
+    return null;
+  }
+}
+
+function clearCachedState() {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    Object.keys(sessionStorage)
+      .filter((k) => k === CACHE_SHARED_KEY || k.startsWith(CACHE_PAGE_PREFIX))
+      .forEach((k) => sessionStorage.removeItem(k));
+  } catch {}
+}
+
+const studioSelectRegistry = new WeakMap();
+let activeStudioSelect = null;
+
+function closeStudioSelect(restoreFocus = false) {
+  if (!activeStudioSelect) return;
+  const inst = activeStudioSelect;
+  activeStudioSelect = null;
+  inst.root.classList.remove('open');
+  inst.trigger.setAttribute('aria-expanded', 'false');
+  inst.menu.hidden = true;
+  inst.backdrop.hidden = true;
+  if (inst.menu.parentNode === document.body) {
+    inst.root.append(inst.backdrop, inst.menu);
+  }
+  document.body.classList.remove('studio-select-sheet-open');
+  if (restoreFocus) inst.trigger.focus();
+}
+
+function syncStudioSelect(selectEl) {
+  if (!selectEl) return;
+  const inst = studioSelectRegistry.get(selectEl);
+  if (!inst) return;
+
+  const options = Array.from(selectEl.options);
+  const selectedOpt = options.find((opt) => opt.value === selectEl.value) || options.find((opt) => opt.selected);
+  const isPlaceholder = !selectedOpt || selectedOpt.disabled || selectedOpt.value === '';
+
+  inst.labelEl.textContent = selectedOpt ? selectedOpt.textContent.trim() : 'Select an option';
+  inst.trigger.classList.toggle('is-placeholder', isPlaceholder);
+  inst.trigger.classList.toggle('is-invalid', selectEl.classList.contains('is-invalid'));
+
+  const tagText = !isPlaceholder && selectedOpt?.dataset?.tag ? selectedOpt.dataset.tag : '';
+  const tagTone = !isPlaceholder && selectedOpt?.dataset?.tone ? selectedOpt.dataset.tone : '';
+  if (tagText) {
+    inst.triggerTag.textContent = tagText;
+    inst.triggerTag.dataset.tone = tagTone;
+    inst.triggerTag.hidden = false;
+  } else {
+    inst.triggerTag.hidden = true;
+    inst.triggerTag.textContent = '';
+  }
+
+  inst.list.innerHTML = options
+    .filter((opt) => !(opt.disabled && opt.value === ''))
+    .map((opt) => {
+      const selected = opt.value === selectEl.value && opt.value !== '';
+      const disabled = opt.disabled;
+      const optTag = opt.dataset?.tag || '';
+      const optTone = opt.dataset?.tone || '';
+      return `
+        <button
+          type="button"
+          class="studio-select-option${selected ? ' is-selected' : ''}"
+          role="option"
+          data-value="${esc(opt.value)}"
+          aria-selected="${selected ? 'true' : 'false'}"
+          ${disabled ? 'disabled' : ''}
+        >
+          <span class="studio-option-main">
+            <span class="studio-option-label">${esc(opt.textContent.trim())}</span>
+            ${optTag ? `<span class="studio-option-tag" data-tone="${esc(optTone)}">${esc(optTag)}</span>` : ''}
+          </span>
+          <span class="studio-option-check" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function initStudioSelect(selectEl) {
+  if (!selectEl || studioSelectRegistry.has(selectEl)) return;
+
+  const title = selectEl.dataset.studioTitle || 'Select an option';
+  const root = document.createElement('div');
+  root.className = 'studio-select';
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'studio-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+
+  const labelWrap = document.createElement('span');
+  labelWrap.className = 'studio-select-trigger-value';
+  const labelEl = document.createElement('span');
+  labelEl.className = 'studio-select-trigger-text';
+  const triggerTag = document.createElement('span');
+  triggerTag.className = 'studio-option-tag';
+  triggerTag.hidden = true;
+  labelWrap.append(labelEl, triggerTag);
+
+  const chevron = document.createElement('span');
+  chevron.className = 'studio-select-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.innerHTML =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>';
+  trigger.append(labelWrap, chevron);
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'studio-select-backdrop';
+  backdrop.hidden = true;
+
+  const menu = document.createElement('div');
+  menu.className = 'studio-select-menu';
+  menu.hidden = true;
+
+  const head = document.createElement('div');
+  head.className = 'studio-select-sheet-head';
+  head.innerHTML = `
+    <span class="studio-select-sheet-handle" aria-hidden="true"></span>
+    <div class="studio-select-sheet-bar">
+      <strong>${esc(title)}</strong>
+      <button type="button" class="studio-select-close" aria-label="Close options">&times;</button>
+    </div>
+  `;
+
+  const list = document.createElement('div');
+  list.className = 'studio-select-options';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', title);
+
+  menu.append(head, list);
+  root.append(trigger, backdrop, menu);
+
+  selectEl.classList.add('studio-native-select');
+  selectEl.tabIndex = -1;
+  selectEl.setAttribute('aria-hidden', 'true');
+  selectEl.insertAdjacentElement('afterend', root);
+
+  const inst = { selectEl, root, trigger, labelEl, triggerTag, backdrop, menu, list };
+  studioSelectRegistry.set(selectEl, inst);
+  syncStudioSelect(selectEl);
+
+  const openMenu = () => {
+    if (activeStudioSelect && activeStudioSelect !== inst) {
+      closeStudioSelect(false);
+    }
+    syncStudioSelect(selectEl);
+    activeStudioSelect = inst;
+    root.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const isMobileSheet = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
+    if (isMobileSheet) {
+      document.body.append(backdrop, menu);
+      document.body.classList.add('studio-select-sheet-open');
+    }
+    backdrop.hidden = false;
+    menu.hidden = false;
+    const selectedBtn = list.querySelector('.studio-select-option.is-selected');
+    selectedBtn?.scrollIntoView({ block: 'nearest' });
+  };
+
+  trigger.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (activeStudioSelect === inst) closeStudioSelect(false);
+    else openMenu();
+  });
+
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (activeStudioSelect !== inst) openMenu();
+    }
+  });
+
+  backdrop.addEventListener('click', () => closeStudioSelect(false));
+  head.querySelector('.studio-select-close')?.addEventListener('click', () => closeStudioSelect(true));
+
+  list.addEventListener('click', (e) => {
+    const optBtn = e.target.closest('.studio-select-option');
+    if (!optBtn || optBtn.disabled) return;
+    const val = optBtn.dataset.value;
+    selectEl.value = val;
+    closeStudioSelect(true);
+    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    syncStudioSelect(selectEl);
+  });
+
+  selectEl.addEventListener('change', () => syncStudioSelect(selectEl));
+}
+
+document.addEventListener('click', (e) => {
+  if (
+    activeStudioSelect &&
+    !activeStudioSelect.root.contains(e.target) &&
+    !activeStudioSelect.menu.contains(e.target)
+  ) {
+    closeStudioSelect(false);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeStudioSelect) {
+    e.stopImmediatePropagation();
+    closeStudioSelect(true);
+  }
+});
+
+document.querySelectorAll('select[data-studio-title]').forEach((el) => initStudioSelect(el));
+
 async function savePrefs(prefs) {
   const clean = cleanPrefs(prefs);
   const res = await api('prefs', clean);
@@ -1741,6 +2011,11 @@ function buildStateQuery() {
     if (messageDateFilter === 'CUSTOM' && sentDate) params.set('sentDate', sentDate);
     return 'state?' + params.toString();
   }
+  if (PAGE === 'profile') {
+    params.set('scope', 'lite');
+    params.set('stats', '1');
+    return 'state?' + params.toString();
+  }
   params.set('scope', 'lite');
   return 'state?' + params.toString();
 }
@@ -1786,6 +2061,7 @@ async function refresh(forceRender = false) {
   }
   state = nextState;
   if (nextState.dataVersion) lastDataVersion = nextState.dataVersion;
+  saveCachedState(nextState);
 
   if ($('appShell')) $('appShell').hidden = false;
   if (state?.prefs) {
@@ -1902,6 +2178,7 @@ if ($('menuToggle') && $('sidebar') && $('sidebarScrim')) {
 // Logout handlers
 const doLogout = async () => {
   try {
+    clearCachedState();
     await api('logout', {});
     location.href = '/';
   } catch (err) {
@@ -2854,213 +3131,18 @@ function mountMobileTabBar() {
   shell.appendChild(nav);
 }
 
-const studioSelectRegistry = new WeakMap();
-let activeStudioSelect = null;
-
-function closeStudioSelect(restoreFocus = false) {
-  if (!activeStudioSelect) return;
-  const inst = activeStudioSelect;
-  activeStudioSelect = null;
-  inst.root.classList.remove('open');
-  inst.trigger.setAttribute('aria-expanded', 'false');
-  inst.menu.hidden = true;
-  inst.backdrop.hidden = true;
-  if (inst.menu.parentNode === document.body) {
-    inst.root.append(inst.backdrop, inst.menu);
-  }
-  document.body.classList.remove('studio-select-sheet-open');
-  if (restoreFocus) inst.trigger.focus();
-}
-
-function syncStudioSelect(selectEl) {
-  if (!selectEl) return;
-  const inst = studioSelectRegistry.get(selectEl);
-  if (!inst) return;
-
-  const options = Array.from(selectEl.options);
-  const selectedOpt = options.find((opt) => opt.value === selectEl.value) || options.find((opt) => opt.selected);
-  const isPlaceholder = !selectedOpt || selectedOpt.disabled || selectedOpt.value === '';
-
-  inst.labelEl.textContent = selectedOpt ? selectedOpt.textContent.trim() : 'Select an option';
-  inst.trigger.classList.toggle('is-placeholder', isPlaceholder);
-  inst.trigger.classList.toggle('is-invalid', selectEl.classList.contains('is-invalid'));
-
-  const tagText = !isPlaceholder && selectedOpt?.dataset?.tag ? selectedOpt.dataset.tag : '';
-  const tagTone = !isPlaceholder && selectedOpt?.dataset?.tone ? selectedOpt.dataset.tone : '';
-  if (tagText) {
-    inst.triggerTag.textContent = tagText;
-    inst.triggerTag.dataset.tone = tagTone;
-    inst.triggerTag.hidden = false;
-  } else {
-    inst.triggerTag.hidden = true;
-    inst.triggerTag.textContent = '';
-  }
-
-  inst.list.innerHTML = options
-    .filter((opt) => !(opt.disabled && opt.value === ''))
-    .map((opt) => {
-      const selected = opt.value === selectEl.value && opt.value !== '';
-      const disabled = opt.disabled;
-      const optTag = opt.dataset?.tag || '';
-      const optTone = opt.dataset?.tone || '';
-      return `
-        <button
-          type="button"
-          class="studio-select-option${selected ? ' is-selected' : ''}"
-          role="option"
-          data-value="${esc(opt.value)}"
-          aria-selected="${selected ? 'true' : 'false'}"
-          ${disabled ? 'disabled' : ''}
-        >
-          <span class="studio-option-main">
-            <span class="studio-option-label">${esc(opt.textContent.trim())}</span>
-            ${optTag ? `<span class="studio-option-tag" data-tone="${esc(optTone)}">${esc(optTag)}</span>` : ''}
-          </span>
-          <span class="studio-option-check" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><polyline points="20 6 9 17 4 12"/></svg>
-          </span>
-        </button>
-      `;
-    })
-    .join('');
-}
-
-function initStudioSelect(selectEl) {
-  if (!selectEl || studioSelectRegistry.has(selectEl)) return;
-
-  const title = selectEl.dataset.studioTitle || 'Select an option';
-  const root = document.createElement('div');
-  root.className = 'studio-select';
-
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'studio-select-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-
-  const labelWrap = document.createElement('span');
-  labelWrap.className = 'studio-select-trigger-value';
-  const labelEl = document.createElement('span');
-  labelEl.className = 'studio-select-trigger-text';
-  const triggerTag = document.createElement('span');
-  triggerTag.className = 'studio-option-tag';
-  triggerTag.hidden = true;
-  labelWrap.append(labelEl, triggerTag);
-
-  const chevron = document.createElement('span');
-  chevron.className = 'studio-select-chevron';
-  chevron.setAttribute('aria-hidden', 'true');
-  chevron.innerHTML =
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>';
-  trigger.append(labelWrap, chevron);
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'studio-select-backdrop';
-  backdrop.hidden = true;
-
-  const menu = document.createElement('div');
-  menu.className = 'studio-select-menu';
-  menu.hidden = true;
-
-  const head = document.createElement('div');
-  head.className = 'studio-select-sheet-head';
-  head.innerHTML = `
-    <span class="studio-select-sheet-handle" aria-hidden="true"></span>
-    <div class="studio-select-sheet-bar">
-      <strong>${esc(title)}</strong>
-      <button type="button" class="studio-select-close" aria-label="Close options">&times;</button>
-    </div>
-  `;
-
-  const list = document.createElement('div');
-  list.className = 'studio-select-options';
-  list.setAttribute('role', 'listbox');
-  list.setAttribute('aria-label', title);
-
-  menu.append(head, list);
-  root.append(trigger, backdrop, menu);
-
-  selectEl.classList.add('studio-native-select');
-  selectEl.tabIndex = -1;
-  selectEl.setAttribute('aria-hidden', 'true');
-  selectEl.insertAdjacentElement('afterend', root);
-
-  const inst = { selectEl, root, trigger, labelEl, triggerTag, backdrop, menu, list };
-  studioSelectRegistry.set(selectEl, inst);
-  syncStudioSelect(selectEl);
-
-  const openMenu = () => {
-    if (activeStudioSelect && activeStudioSelect !== inst) {
-      closeStudioSelect(false);
-    }
-    syncStudioSelect(selectEl);
-    activeStudioSelect = inst;
-    root.classList.add('open');
-    trigger.setAttribute('aria-expanded', 'true');
-    const isMobileSheet = window.matchMedia && window.matchMedia('(max-width: 768px)').matches;
-    if (isMobileSheet) {
-      document.body.append(backdrop, menu);
-      document.body.classList.add('studio-select-sheet-open');
-    }
-    backdrop.hidden = false;
-    menu.hidden = false;
-    const selectedBtn = list.querySelector('.studio-select-option.is-selected');
-    selectedBtn?.scrollIntoView({ block: 'nearest' });
-  };
-
-  trigger.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (activeStudioSelect === inst) closeStudioSelect(false);
-    else openMenu();
-  });
-
-  trigger.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      if (activeStudioSelect !== inst) openMenu();
-    }
-  });
-
-  backdrop.addEventListener('click', () => closeStudioSelect(false));
-  head.querySelector('.studio-select-close')?.addEventListener('click', () => closeStudioSelect(true));
-
-  list.addEventListener('click', (e) => {
-    const optBtn = e.target.closest('.studio-select-option');
-    if (!optBtn || optBtn.disabled) return;
-    const val = optBtn.dataset.value;
-    selectEl.value = val;
-    closeStudioSelect(true);
-    selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-    syncStudioSelect(selectEl);
-  });
-
-  selectEl.addEventListener('change', () => syncStudioSelect(selectEl));
-}
-
-document.addEventListener('click', (e) => {
-  if (
-    activeStudioSelect &&
-    !activeStudioSelect.root.contains(e.target) &&
-    !activeStudioSelect.menu.contains(e.target)
-  ) {
-    closeStudioSelect(false);
-  }
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && activeStudioSelect) {
-    e.stopImmediatePropagation();
-    closeStudioSelect(true);
-  }
-});
-
-document.querySelectorAll('select[data-studio-title]').forEach((el) => initStudioSelect(el));
-
 applyAdvisorUI();
 mountMessagesSidebarLink();
 mountMobileTabBar();
-refresh(true);
+
+const cachedInitialState = hydrateCachedState();
+if (cachedInitialState) {
+  state = cachedInitialState;
+  render(true);
+}
+if ($('appShell')) $('appShell').hidden = false;
+
+refresh(!cachedInitialState);
 
 let lastStatusPollAt = Date.now();
 document.addEventListener('visibilitychange', () => {

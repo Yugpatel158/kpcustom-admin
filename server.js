@@ -954,6 +954,7 @@ app.get('/api/state', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
     const scope = String(req.query.scope || 'full').trim().toLowerCase();
+    const includeLiteStats = scope !== 'lite' || req.query.stats === '1';
     const today = day();
     const pendingHorizon = shiftIsoDate(today, 7);
     const { jobs, messages, mode } = await getCollections();
@@ -964,8 +965,8 @@ app.get('/api/state', async (req, res) => {
         getSetting('prefs').catch(() => null),
         getDataVersion(),
         hasDueConsentedMessages(jobs, messages, today),
-        scope === 'full' ? Promise.resolve(null) : getJobStats(jobs, mode),
-        scope === 'full' ? Promise.resolve(null) : getMessageStats(messages, today, pendingHorizon),
+        scope === 'full' || !includeLiteStats ? Promise.resolve(null) : getJobStats(jobs, mode),
+        scope === 'full' || !includeLiteStats ? Promise.resolve(null) : getMessageStats(messages, today, pendingHorizon),
         scope === 'full' ? Promise.resolve(null) : getServerNotifications(jobs, messages, today),
       ]);
 
@@ -982,14 +983,16 @@ app.get('/api/state', async (req, res) => {
     if (scope === 'lite') {
       return res.json({
         ...basePayload,
-        summary: {
-          customers: jobStats.total,
-          messages: msgStats.total,
-          sentMessages: msgStats.totalSent,
-          pendingMessages: msgStats.queuePending,
-          reviewMessages: msgStats.queueReview,
-        },
-        stats: { jobs: jobStats, messages: msgStats },
+        summary: jobStats && msgStats
+          ? {
+              customers: jobStats.total,
+              messages: msgStats.total,
+              sentMessages: msgStats.totalSent,
+              pendingMessages: msgStats.queuePending,
+              reviewMessages: msgStats.queueReview,
+            }
+          : null,
+        stats: jobStats && msgStats ? { jobs: jobStats, messages: msgStats } : null,
         notifications,
         jobs: [],
         messages: [],
@@ -2119,11 +2122,16 @@ app.get('/login', (req, res) => {
 });
 
 app.get('/app.js', (req, res) => {
-  setNoStore(res);
   if (!isAdmin(req)) {
+    setNoStore(res);
     return res.status(401).type('application/javascript').send('// Authentication required');
   }
-  sendNoStoreFile(res, path.join(VIEWS_DIR, 'app.js'));
+  res.setHeader('Cache-Control', 'private, max-age=120, must-revalidate');
+  res.sendFile(path.join(VIEWS_DIR, 'app.js'), (err) => {
+    if (!err || isAbortedRequestError(err, res)) return;
+    console.error('Error sending app.js:', err.message);
+    if (!res.headersSent && !res.writableEnded) res.sendStatus(500);
+  });
 });
 
 app.get(
@@ -2142,7 +2150,7 @@ app.get(Object.keys(PROTECTED_PAGES), (req, res) => {
   sendNoStoreFile(res, path.join(VIEWS_DIR, PROTECTED_PAGES[cleanPath]));
 });
 
-app.use(express.static(PUBLIC_DIR));
+app.use(express.static(PUBLIC_DIR, { maxAge: '10m', etag: true }));
 
 app.use((req, res) => {
   if (req.path === '/api' || req.path.startsWith('/api/')) {
