@@ -494,6 +494,7 @@ app.get('/api', (req, res) => {
         'POST /api/jobs/:id/complete',
         'POST /api/jobs/:id/work',
         'POST /api/messages/:id/retry',
+        'POST /api/notifications/action',
       ],
     },
     timestamp: new Date().toISOString(),
@@ -857,14 +858,36 @@ async function hasDueConsentedMessages(jobs, messages, today) {
   return Boolean(match);
 }
 
+const NOTIF_ID_RE = /^[a-zA-Z0-9_:-]{1,120}$/;
+
+async function getNotificationState() {
+  try {
+    const doc = await getSetting('notification_state');
+    const readIds = Array.isArray(doc?.readIds) ? doc.readIds.slice(-300) : [];
+    const deletedIds = Array.isArray(doc?.deletedIds) ? doc.deletedIds.slice(-300) : [];
+    return { readIds: new Set(readIds), deletedIds: new Set(deletedIds) };
+  } catch {
+    return { readIds: new Set(), deletedIds: new Set() };
+  }
+}
+
+async function saveNotificationState(readSet, deletedSet) {
+  await setSetting('notification_state', {
+    readIds: [...readSet].slice(-300),
+    deletedIds: [...deletedSet].slice(-300),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 async function getServerNotifications(jobs, messages, today) {
-  const [dueTodayJobs, recentReminderMsgs] = await Promise.all([
+  const [{ readIds, deletedIds }, dueTodayJobs, recentReminderMsgs] = await Promise.all([
+    getNotificationState(),
     jobs
       .find(
         { maintenance: { $elemMatch: { due: today, completed: false } } },
         { projection: { _id: 0, id: 1, name: 1, vehicle: 1, maintenance: 1 } }
       )
-      .limit(12)
+      .limit(20)
       .toArray(),
     messages
       .find(
@@ -872,20 +895,26 @@ async function getServerNotifications(jobs, messages, today) {
         { projection: { _id: 0, jobId: 1, due: 1, sentAt: 1 } }
       )
       .sort({ sentAt: -1 })
-      .limit(24)
+      .limit(30)
       .toArray(),
   ]);
 
   const notifications = [];
+  const seenIds = new Set();
   const todayLabel = formatDisplayDate(today);
   for (const job of dueTodayJobs) {
     for (const visit of job.maintenance || []) {
       if (!visit.completed && visit.due === today) {
+        const id = `due:${job.id}:${visit.due}`;
+        if (deletedIds.has(id) || seenIds.has(id)) continue;
+        seenIds.add(id);
         notifications.push({
+          id,
           priority: 0,
           title: 'Maintenance due today',
           detail: `${job.name} · ${job.vehicle}`,
           time: todayLabel,
+          read: readIds.has(id),
         });
       }
     }
@@ -912,18 +941,67 @@ async function getServerNotifications(jobs, messages, today) {
           shiftIsoDate(v.due, -7) === msg.due
       );
       if (!matchingVisit) continue;
+      const id = `rem:${job.id}:${matchingVisit.due}`;
+      if (deletedIds.has(id) || seenIds.has(id)) continue;
+      seenIds.add(id);
       notifications.push({
+        id,
         priority: 1,
         title: '7-day reminder sent',
         detail: `${job.name} · ${job.vehicle} — Visit due ${formatDisplayDate(matchingVisit.due)}`,
         time: toIstDateTimeString(msg.sentAt),
+        read: readIds.has(id),
       });
     }
   }
 
-  notifications.sort((a, b) => a.priority - b.priority);
+  notifications.sort((a, b) => Number(a.read) - Number(b.read) || a.priority - b.priority);
   return notifications.slice(0, 12);
 }
+
+app.post('/api/notifications/action', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const actionType = String(body.action || '').trim();
+  const id = typeof body.id === 'string' ? body.id.trim() : '';
+
+  if (!['read', 'read_all', 'delete', 'clear_all'].includes(actionType)) {
+    return res.status(400).json({ error: 'Invalid notification action.' });
+  }
+  if ((actionType === 'read' || actionType === 'delete') && !NOTIF_ID_RE.test(id)) {
+    return res.status(400).json({ error: 'Invalid notification identifier.' });
+  }
+
+  try {
+    const today = day();
+    const { jobs, messages } = await getCollections();
+    const { readIds, deletedIds } = await getNotificationState();
+
+    if (actionType === 'read') {
+      readIds.add(id);
+    } else if (actionType === 'delete') {
+      deletedIds.add(id);
+      readIds.delete(id);
+    } else if (actionType === 'read_all' || actionType === 'clear_all') {
+      const current = await getServerNotifications(jobs, messages, today);
+      for (const n of current) {
+        if (actionType === 'read_all') readIds.add(n.id);
+        else {
+          deletedIds.add(n.id);
+          readIds.delete(n.id);
+        }
+      }
+    }
+
+    await saveNotificationState(readIds, deletedIds);
+    await bumpDataVersion();
+    const notifications = await getServerNotifications(jobs, messages, today);
+    res.json({ ok: true, notifications });
+  } catch (err) {
+    console.error('Notification action error:', formatMongoError(err));
+    res.status(500).json({ error: 'Unable to update notifications.' });
+  }
+});
 
 app.get('/api/status', async (req, res) => {
   if (!requireDbConfig(res)) return;

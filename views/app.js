@@ -580,10 +580,12 @@ function getHeaderNotifications() {
 
       if (visit.due === today) {
         notifications.push({
+          id: `due:${job.id}:${visit.due}`,
           priority: 0,
           title: 'Maintenance due today',
           detail: `${job.name} · ${job.vehicle}`,
           time: formatNotificationDate(visit.due),
+          read: false,
         });
       }
 
@@ -601,15 +603,44 @@ function getHeaderNotifications() {
       if (!sentReminder) return;
 
       notifications.push({
+        id: `rem:${job.id}:${visit.due}`,
         priority: 1,
         title: '7-day reminder sent',
         detail: `${job.name} · ${job.vehicle} — Visit due ${formatNotificationDate(visit.due)}`,
         time: formatMessageTimestamp(sentReminder.sentAt),
+        read: false,
       });
     });
   });
 
   return notifications.sort((a, b) => a.priority - b.priority);
+}
+
+async function handleNotificationAction(actionType, id = '') {
+  if (!state) return;
+  const current = Array.isArray(state.notifications) ? state.notifications.slice() : getHeaderNotifications();
+  if (actionType === 'read') {
+    state.notifications = current.map((n) => (n.id === id ? { ...n, read: true } : n));
+  } else if (actionType === 'read_all') {
+    state.notifications = current.map((n) => ({ ...n, read: true }));
+  } else if (actionType === 'delete') {
+    state.notifications = current.filter((n) => n.id !== id);
+  } else if (actionType === 'clear_all') {
+    state.notifications = [];
+  }
+  saveCachedState(state);
+  updateSharedHeader();
+
+  try {
+    const res = await api('notifications/action', id ? { action: actionType, id } : { action: actionType });
+    if (Array.isArray(res?.notifications)) {
+      state.notifications = res.notifications;
+      saveCachedState(state);
+      updateSharedHeader();
+    }
+  } catch (err) {
+    setNotice(err?.message || 'Unable to update notification.', 'error');
+  }
 }
 
 function updateSharedHeader() {
@@ -629,13 +660,26 @@ function updateSharedHeader() {
         </button>
         <div id="notificationPanel" class="notification-panel" hidden>
           <div class="notification-panel-head">
-            <strong>Notifications</strong>
-            <span id="notificationSummary"></span>
+            <div class="notification-head-title">
+              <strong>Notifications</strong>
+              <span id="notificationSummary"></span>
+            </div>
+            <div id="notificationBulkActions" class="notification-panel-actions"></div>
           </div>
           <div id="notificationList" class="notification-list" aria-live="polite"></div>
         </div>
       </div>`
     );
+
+    $('notificationPanel')?.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-notif-action]');
+      if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const actionType = btn.dataset.notifAction;
+      const id = btn.dataset.notifId || '';
+      handleNotificationAction(actionType, id);
+    });
   }
 
   const meta = getStatusMeta(state.status);
@@ -653,35 +697,65 @@ function updateSharedHeader() {
   }
 
   const notifications = getHeaderNotifications();
+  const unreadCount = notifications.filter((n) => !n.read).length;
   const count = $('notificationCount');
   const toggle = $('notificationToggle');
   const summary = $('notificationSummary');
+  const bulk = $('notificationBulkActions');
   const list = $('notificationList');
   if (count && toggle && summary && list) {
-    count.hidden = !notifications.length;
-    count.textContent = notifications.length > 9 ? '9+' : String(notifications.length);
+    count.hidden = !unreadCount;
+    count.textContent = unreadCount > 9 ? '9+' : String(unreadCount);
     toggle.setAttribute(
       'aria-label',
-      notifications.length
-        ? `Open notifications, ${notifications.length} active`
+      unreadCount
+        ? `Open notifications, ${unreadCount} unread`
+        : notifications.length
+        ? 'Open notifications, all read'
         : 'Open notifications'
     );
-    summary.textContent = notifications.length
-      ? `${notifications.length} active`
+    summary.textContent = unreadCount
+      ? `${unreadCount} unread`
+      : notifications.length
+      ? `${notifications.length} read`
       : 'All caught up';
+
+    if (bulk) {
+      bulk.innerHTML = notifications.length
+        ? `
+            ${unreadCount ? '<button type="button" class="notification-head-btn" data-notif-action="read_all">Mark all read</button>' : ''}
+            <button type="button" class="notification-head-btn is-danger" data-notif-action="clear_all">Delete all</button>
+          `
+        : '';
+    }
+
     list.innerHTML = notifications.length
       ? notifications
           .slice(0, 12)
           .map(
             (notification) => `
-              <a class="header-notification-item" href="/maintenance">
-                <span class="notification-item-dot" aria-hidden="true"></span>
-                <span class="notification-item-copy">
-                  <strong>${esc(notification.title)}</strong>
-                  <span>${esc(notification.detail)}</span>
-                  <small>${esc(notification.time)}</small>
-                </span>
-              </a>
+              <div class="header-notification-item${notification.read ? ' is-read' : ''}">
+                <a class="header-notification-link" href="/maintenance">
+                  <span class="notification-item-dot" aria-hidden="true"></span>
+                  <span class="notification-item-copy">
+                    <strong>${esc(notification.title)}</strong>
+                    <span>${esc(notification.detail)}</span>
+                    <small>${esc(notification.time)}</small>
+                  </span>
+                </a>
+                <div class="notification-item-actions">
+                  ${
+                    notification.read
+                      ? ''
+                      : `<button type="button" class="notification-action-btn" data-notif-action="read" data-notif-id="${esc(notification.id)}" title="Mark as read" aria-label="Mark as read">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                         </button>`
+                  }
+                  <button type="button" class="notification-action-btn is-delete" data-notif-action="delete" data-notif-id="${esc(notification.id)}" title="Delete notification" aria-label="Delete notification">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                  </button>
+                </div>
+              </div>
             `
           )
           .join('')
