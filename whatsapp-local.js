@@ -997,6 +997,79 @@ function createWhatsAppManager({
     });
   }
 
+  async function dispatchSingleMessage({ sock, m, jobs, messages, requireConnectedSocket = false }) {
+    const job = await jobs.findOne({ id: m.jobId });
+    if (!job) {
+      await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
+      return 'skipped';
+    }
+    if (!job.consent) return 'skipped';
+
+    const claim = await messages.updateOne(
+      { id: m.id, status: 'pending' },
+      { $set: { status: 'sending' } }
+    );
+    if (!claim.modifiedCount) return 'skipped';
+
+    try {
+      if (requireConnectedSocket && (!rt.sock || rt.status !== 'Connected')) {
+        throw Object.assign(new Error('WhatsApp disconnected'), { transient: true });
+      }
+      const digits = String(m.phone || '').replace(/\D/g, '');
+      if (!/^[1-9]\d{6,14}$/.test(digits)) {
+        throw new Error('Invalid WhatsApp mobile number');
+      }
+      const lookup = await sock.onWhatsApp(`${digits}@s.whatsapp.net`).catch(() => null);
+      const firstMatch = Array.isArray(lookup) ? lookup[0] : null;
+      if (firstMatch && firstMatch.exists === false) {
+        throw new Error('Number not registered on WhatsApp');
+      }
+      const targetJid = firstMatch?.jid || `${digits}@s.whatsapp.net`;
+      await sock.sendMessage(targetJid, { text: m.text });
+      const nowIso = new Date().toISOString();
+      await messages.updateOne(
+        { id: m.id },
+        {
+          $set: { status: 'sent', sentAt: nowIso },
+          $unset: { error: '' },
+        }
+      );
+      if (m.isCampaignWelcome || !/Annual Maintenance Reminder/i.test(String(m.text || ''))) {
+        await jobs.updateOne(
+          { id: m.jobId },
+          { $set: { whatsapp_status: 'Sent', whatsappUpdatedAt: nowIso } }
+        );
+      }
+      await sleep(450);
+      return 'sent';
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (
+        e?.transient ||
+        (requireConnectedSocket && (!rt.sock || rt.status !== 'Connected')) ||
+        /connection closed|timed out|not open|disconnected|econnreset/i.test(msg)
+      ) {
+        await messages.updateOne(
+          { id: m.id },
+          { $set: { status: 'pending' }, $unset: { error: '' } }
+        );
+        return 'transient_break';
+      }
+      const nowIso = new Date().toISOString();
+      await messages.updateOne(
+        { id: m.id },
+        { $set: { status: 'review', error: msg } }
+      );
+      if (m.isCampaignWelcome || !/Annual Maintenance Reminder/i.test(String(m.text || ''))) {
+        await jobs.updateOne(
+          { id: m.jobId },
+          { $set: { whatsapp_status: 'Failed', whatsappUpdatedAt: nowIso } }
+        );
+      }
+      return 'review';
+    }
+  }
+
   async function flushOpenSocket(sock) {
     if (!sock || rt.busy) return { sent: 0, review: 0 };
     rt.busy = true;
@@ -1010,53 +1083,10 @@ function createWhatsAppManager({
         .sort({ createdAt: 1, due: 1 })
         .toArray();
       for (const m of dueMessages) {
-        const job = await jobs.findOne({ id: m.jobId });
-        if (!job) {
-          await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
-          continue;
-        }
-        if (!job.consent) continue;
-        const claim = await messages.updateOne(
-          { id: m.id, status: 'pending' },
-          { $set: { status: 'sending' } }
-        );
-        if (!claim.modifiedCount) continue;
-        try {
-          const digits = String(m.phone || '').replace(/\D/g, '');
-          if (!/^[1-9]\d{6,14}$/.test(digits)) {
-            throw new Error('Invalid WhatsApp mobile number');
-          }
-          const lookup = await sock.onWhatsApp(`${digits}@s.whatsapp.net`).catch(() => null);
-          const firstMatch = Array.isArray(lookup) ? lookup[0] : null;
-          if (firstMatch && firstMatch.exists === false) {
-            throw new Error('Number not registered on WhatsApp');
-          }
-          const targetJid = firstMatch?.jid || `${digits}@s.whatsapp.net`;
-          await sock.sendMessage(targetJid, { text: m.text });
-          await messages.updateOne(
-            { id: m.id },
-            {
-              $set: { status: 'sent', sentAt: new Date().toISOString() },
-              $unset: { error: '' },
-            }
-          );
-          sent += 1;
-          await sleep(400);
-        } catch (e) {
-          const msg = String(e?.message || e);
-          if (/connection closed|timed out|not open|disconnected|econnreset/i.test(msg)) {
-            await messages.updateOne(
-              { id: m.id },
-              { $set: { status: 'pending' }, $unset: { error: '' } }
-            );
-            break;
-          }
-          await messages.updateOne(
-            { id: m.id },
-            { $set: { status: 'review', error: msg } }
-          );
-          review += 1;
-        }
+        const outcome = await dispatchSingleMessage({ sock, m, jobs, messages });
+        if (outcome === 'sent') sent += 1;
+        else if (outcome === 'review') review += 1;
+        else if (outcome === 'transient_break') break;
       }
       await rt.authWriteChain.catch(() => {});
     } catch (err) {
@@ -1067,14 +1097,16 @@ function createWhatsAppManager({
     return { sent, review };
   }
 
-  async function processQueue() {
+  async function processQueue({ limit = 0 } = {}) {
+    const maxBatch = Math.max(0, Number.parseInt(String(limit || 0), 10) || 0);
     if (rt.busy) {
       rt.rerun = true;
-      return { sent: 0, review: 0 };
+      return { sent: 0, review: 0, remaining: 0 };
     }
     rt.busy = true;
     let sent = 0;
     let review = 0;
+    let remaining = 0;
     let openedForFlush = false;
     let hasLock = false;
 
@@ -1086,23 +1118,24 @@ function createWhatsAppManager({
         .sort({ createdAt: 1, due: 1 })
         .toArray();
 
-      if (!initialDue.length) return { sent: 0, review: 0 };
+      if (!initialDue.length) return { sent: 0, review: 0, remaining: 0 };
 
       let sock = rt.sock && rt.status === 'Connected' ? rt.sock : null;
       if (!sock) {
         const remote = await getRemoteState();
         if (['Starting', 'Scan QR', 'Syncing session'].includes(remote.status)) {
-          return { sent: 0, review: 0 };
+          return { sent: 0, review: 0, remaining: initialDue.length };
         }
         const meta = await getPersistedSessionMeta();
-        if (!meta.registered) return { sent: 0, review: 0 };
+        if (!meta.registered) return { sent: 0, review: 0, remaining: initialDue.length };
         hasLock = await acquireSocketLock();
-        if (!hasLock) return { sent: 0, review: 0 };
+        if (!hasLock) return { sent: 0, review: 0, remaining: initialDue.length };
         sock = await ensureConnected(15000);
-        if (!sock) return { sent: 0, review: 0 };
+        if (!sock) return { sent: 0, review: 0, remaining: initialDue.length };
         openedForFlush = isVercel;
       }
 
+      let hitBatchLimit = false;
       do {
         rt.rerun = false;
         const todayStr = day();
@@ -1112,65 +1145,24 @@ function createWhatsAppManager({
           .toArray();
 
         for (const m of dueMessages) {
-          const job = await jobs.findOne({ id: m.jobId });
-          if (!job) {
-            await messages.updateOne({ id: m.id, status: 'pending' }, { $set: { status: 'cancelled' } });
-            continue;
+          if (maxBatch > 0 && sent + review >= maxBatch) {
+            hitBatchLimit = true;
+            break;
           }
-          if (!job.consent) continue;
-
-          const claim = await messages.updateOne(
-            { id: m.id, status: 'pending' },
-            { $set: { status: 'sending' } }
-          );
-          if (!claim.modifiedCount) continue;
-
-          try {
-            if (!rt.sock || rt.status !== 'Connected') {
-              throw Object.assign(new Error('WhatsApp disconnected'), { transient: true });
-            }
-            const digits = String(m.phone || '').replace(/\D/g, '');
-            if (!/^[1-9]\d{6,14}$/.test(digits)) {
-              throw new Error('Invalid WhatsApp mobile number');
-            }
-            const lookup = await sock.onWhatsApp(`${digits}@s.whatsapp.net`).catch(() => null);
-            const firstMatch = Array.isArray(lookup) ? lookup[0] : null;
-            if (firstMatch && firstMatch.exists === false) {
-              throw new Error('Number not registered on WhatsApp');
-            }
-            const targetJid = firstMatch?.jid || `${digits}@s.whatsapp.net`;
-            await sock.sendMessage(targetJid, { text: m.text });
-            await messages.updateOne(
-              { id: m.id },
-              {
-                $set: { status: 'sent', sentAt: new Date().toISOString() },
-                $unset: { error: '' },
-              }
-            );
-            sent += 1;
-            await sleep(400);
-          } catch (e) {
-            const msg = String(e?.message || e);
-            if (
-              e?.transient ||
-              !rt.sock ||
-              rt.status !== 'Connected' ||
-              /connection closed|timed out|not open|disconnected|econnreset/i.test(msg)
-            ) {
-              await messages.updateOne(
-                { id: m.id },
-                { $set: { status: 'pending' }, $unset: { error: '' } }
-              );
-              break;
-            }
-            await messages.updateOne(
-              { id: m.id },
-              { $set: { status: 'review', error: msg } }
-            );
-            review += 1;
-          }
+          const outcome = await dispatchSingleMessage({
+            sock,
+            m,
+            jobs,
+            messages,
+            requireConnectedSocket: true,
+          });
+          if (outcome === 'sent') sent += 1;
+          else if (outcome === 'review') review += 1;
+          else if (outcome === 'transient_break') break;
         }
-      } while (rt.rerun && rt.sock && rt.status === 'Connected');
+      } while (!hitBatchLimit && rt.rerun && rt.sock && rt.status === 'Connected');
+
+      remaining = await messages.countDocuments({ status: 'pending', due: { $lte: day() } });
 
       if (openedForFlush) {
         await sleep(1500);
@@ -1189,7 +1181,7 @@ function createWhatsAppManager({
       if (hasLock) await releaseSocketLock();
       rt.busy = false;
     }
-    return { sent, review };
+    return { sent, review, remaining };
   }
 
   async function disconnect() {

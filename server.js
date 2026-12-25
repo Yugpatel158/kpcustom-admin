@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections, getSetting, setSetting } = require('./db');
 const { createWhatsAppManager } = require('./whatsapp-local');
 const { buildXlsxWorkbook } = require('./lib/xlsx');
+const { prepareExcelImport } = require('./lib/customer-import');
 
 let waitUntil = () => {};
 try {
@@ -143,7 +144,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '512kb' }));
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Invalid JSON request body.' });
@@ -495,6 +496,7 @@ app.get('/api', (req, res) => {
         'POST /api/jobs/:id/work',
         'POST /api/messages/:id/retry',
         'POST /api/notifications/action',
+        'POST /api/admin/replace-customers',
       ],
     },
     timestamp: new Date().toISOString(),
@@ -741,10 +743,12 @@ function buildJobSearchFilter(qRaw) {
   const rx = new RegExp(escapeRegex(q), 'i');
   const orConds = [
     { name: rx },
+    { company_name: rx },
     { phone: rx },
     { vehicle: rx },
     { plate: rx },
     { service: rx },
+    { serviceDetail: rx },
   ];
   const matchingServiceKeys = Object.entries(SERVICE_LABELS)
     .filter(([, label]) => rx.test(label))
@@ -912,7 +916,7 @@ async function getServerNotifications(jobs, messages, today) {
           id,
           priority: 0,
           title: 'Maintenance due today',
-          detail: `${job.name} · ${job.vehicle}`,
+          detail: `${job.name || job.company_name || 'Customer'} · ${job.vehicle || 'Vehicle'}`,
           time: todayLabel,
           read: readIds.has(id),
         });
@@ -948,7 +952,7 @@ async function getServerNotifications(jobs, messages, today) {
         id,
         priority: 1,
         title: '7-day reminder sent',
-        detail: `${job.name} · ${job.vehicle} — Visit due ${formatDisplayDate(matchingVisit.due)}`,
+        detail: `${job.name || job.company_name || 'Customer'} · ${job.vehicle || 'Vehicle'} — Visit due ${formatDisplayDate(matchingVisit.due)}`,
         time: toIstDateTimeString(msg.sentAt),
         read: readIds.has(id),
       });
@@ -1231,6 +1235,7 @@ app.get('/api/state', async (req, res) => {
           { due: rx },
           { status: rx },
           { customerName: rx },
+          { company_name: rx },
         ];
         const digits = q.replace(/\D/g, '');
         if (digits.length >= 2) {
@@ -1266,7 +1271,7 @@ app.get('/api/state', async (req, res) => {
         ? await jobs
             .find(
               { id: { $in: pageJobIds } },
-              { projection: { _id: 0, id: 1, name: 1, phone: 1, vehicle: 1, plate: 1 } }
+              { projection: { _id: 0, id: 1, name: 1, company_name: 1, phone: 1, vehicle: 1, plate: 1 } }
             )
             .toArray()
         : [];
@@ -1277,6 +1282,7 @@ app.get('/api/state', async (req, res) => {
           ? {
               ...m,
               customerName: m.customerName || j.name,
+              company_name: m.company_name || j.company_name || '',
               vehicle: j.vehicle,
               plate: j.plate,
               phone: m.phone || j.phone,
@@ -1409,10 +1415,12 @@ app.get('/api/customers/export', async (req, res) => {
     const columns = [
       { header: 'Sr. No.' },
       { header: 'Customer Name' },
+      { header: 'Company Name' },
       { header: 'Mobile Number' },
       { header: 'Vehicle Model' },
       { header: 'Registration Plate' },
       { header: 'Service' },
+      { header: 'Service Details' },
       { header: 'Completion Date' },
       { header: 'Care Tenure' },
       { header: 'Coverage End Date' },
@@ -1439,26 +1447,30 @@ app.get('/api/customers/export', async (req, res) => {
       const maintProgress = maintList.length ? `${doneMaint} / ${maintList.length}` : '-';
       const extraWorkCount = Array.isArray(j.workHistory) ? j.workHistory.length : 0;
       const serviceLabel = SERVICE_LABELS[j.service] || String(j.service || '');
-      const tenureLabel = years === 0 ? 'One-time' : `${years} Years`;
+      const serviceDetailLabel = String(j.serviceDetail || '');
+      const tenureLabel = years === 0 ? (j.careTenureRaw === '' ? 'Not specified' : 'One-time') : `${years} Years`;
+      const waLabel = j.whatsapp_status || (j.consent ? 'WhatsApp Active' : 'Opted Out');
 
-      serviceCounts.set(serviceLabel, (serviceCounts.get(serviceLabel) || 0) + 1);
+      serviceCounts.set(serviceLabel || 'Unspecified', (serviceCounts.get(serviceLabel || 'Unspecified') || 0) + 1);
       if (j.consent) activeWaCount += 1;
       else optedOutCount += 1;
       if (years === 5) tenure5Count += 1;
       else if (years === 3) tenure3Count += 1;
-      else tenure0Count += 1;
+      else if (years === 0) tenure0Count += 1;
 
       return [
         idx + 1,
         j.name || '',
+        j.company_name || '',
         formatPhoneForExport(j.phone),
         j.vehicle || '',
         j.plate || '',
         serviceLabel,
+        serviceDetailLabel,
         startDate || '',
         tenureLabel,
         endDate,
-        j.consent ? 'WhatsApp Active' : 'Opted Out',
+        waLabel,
         maintProgress,
         extraWorkCount,
         j.customMessage || '',
@@ -1641,7 +1653,9 @@ app.post('/api/disconnect', async (req, res) => {
 app.post('/api/whatsapp/flush', async (req, res) => {
   if (!requireDbConfig(res)) return;
   try {
-    const result = await wa.processQueue();
+    const rawLimit = Number.parseInt(String(req.body?.limit ?? 0), 10);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, rawLimit) : 0;
+    const result = await wa.processQueue({ limit });
     if (result?.sent || result?.review) await bumpDataVersion();
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -1650,9 +1664,87 @@ app.post('/api/whatsapp/flush', async (req, res) => {
   }
 });
 
-function validateJobInput(body, { requireConsent = true } = {}) {
+app.post('/api/admin/replace-customers', async (req, res) => {
+  if (!requireDbConfig(res)) return;
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawRows = Array.isArray(body.rows) ? body.rows : null;
+  if (!rawRows || rawRows.length < 4) {
+    return res.status(400).json({ error: 'Excel customer rows array is required.' });
+  }
+
+  try {
+    const today = day();
+    const prepared = prepareExcelImport(rawRows, today);
+    if (!prepared.jobs.length) {
+      return res.status(400).json({ error: 'No valid customer records found after skipping first 3 rows.' });
+    }
+
+    const { db, jobs, messages } = await getCollections();
+    const [existingJobs, existingMessages] = await Promise.all([
+      jobs.find({}, { projection: { _id: 0 } }).toArray(),
+      messages.find({}, { projection: { _id: 0 } }).toArray(),
+    ]);
+
+    const backupId = `backup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const backupDoc = {
+      id: backupId,
+      createdAt: new Date().toISOString(),
+      reason: 'pre-excel-customer-replace',
+      jobsCount: existingJobs.length,
+      messagesCount: existingMessages.length,
+      jobs: existingJobs,
+      messages: existingMessages,
+    };
+
+    if (db) {
+      await db.collection('customer_backups').insertOne(backupDoc);
+    } else {
+      await setSetting(`backup_${backupId}`, backupDoc);
+    }
+
+    await messages.deleteMany({});
+    await jobs.deleteMany({});
+
+    if (prepared.jobs.length) {
+      await jobs.insertMany(prepared.jobs.map((j) => ({ ...j })));
+    }
+    if (prepared.messages.length) {
+      await messages.insertMany(prepared.messages.map((m) => ({ ...m })));
+    }
+
+    await bumpDataVersion();
+    res.json({
+      ok: true,
+      backupId,
+      previousCounts: {
+        jobs: existingJobs.length,
+        messages: existingMessages.length,
+      },
+      stats: prepared.stats,
+      reportRows: prepared.reportRows,
+    });
+  } catch (err) {
+    const reason = formatMongoError(err);
+    console.error('Replace customers error:', reason);
+    res.status(500).json({ error: reason || 'Unable to replace customer database.' });
+  }
+});
+
+function validateJobInput(body, { requireConsent = true, allowImportedPartials = false } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const { name: rawName, phone: rawPhone, vehicle: rawVehicle, plate: rawPlate, service, date, years, consent, customMessage } = body;
+  const {
+    name: rawName,
+    phone: rawPhone,
+    vehicle: rawVehicle,
+    plate: rawPlate,
+    service,
+    date,
+    years,
+    consent,
+    customMessage,
+    companyName: rawCompanyName,
+    company_name: rawCompanySnake,
+  } = body;
 
   if (
     typeof rawName !== 'string' ||
@@ -1667,26 +1759,37 @@ function validateJobInput(body, { requireConsent = true } = {}) {
   }
 
   const name = rawName.trim();
+  const company_name = String(rawCompanyName ?? rawCompanySnake ?? '').trim().slice(0, 100);
   const vehicle = rawVehicle.trim();
   const plate = rawPlate.trim().toUpperCase();
   const note = String(customMessage || '').trim().slice(0, 400);
   let phone = rawPhone.replace(/\D/g, '');
   if (phone.length === 10) phone = '91' + phone;
   const tenureYears = Number(years);
-  const hasValidTenure = ONE_TIME_SERVICES.includes(service)
+  const hasValidTenure = allowImportedPartials
+    ? Number.isInteger(tenureYears) && tenureYears >= 0 && tenureYears <= 20
+    : ONE_TIME_SERVICES.includes(service)
     ? tenureYears === 0
     : SERVICES_WITH_REQUIRED_TENURE.includes(service)
     ? [3, 5].includes(tenureYears)
     : false;
 
+  const nameOk = allowImportedPartials ? name.length <= 100 : name.length >= 2 && name.length <= 100;
+  const vehicleOk = allowImportedPartials ? vehicle.length <= 100 : vehicle.length >= 2 && vehicle.length <= 100;
+  const plateOk = allowImportedPartials
+    ? plate === '' || /^[A-Z0-9 -]{2,20}$/.test(plate)
+    : /^[A-Z0-9 -]{4,15}$/.test(plate);
+  const phoneOk = allowImportedPartials ? phone === '' || /^91\d{10}$/.test(phone) : /^91\d{10}$/.test(phone);
+  const serviceOk = allowImportedPartials
+    ? service.length <= 100
+    : Object.prototype.hasOwnProperty.call(ACTIVE_SERVICE_LABELS, service);
+
   if (
-    name.length < 2 ||
-    name.length > 100 ||
-    vehicle.length < 2 ||
-    vehicle.length > 100 ||
-    !/^[A-Z0-9 -]{4,15}$/.test(plate) ||
-    !/^91\d{10}$/.test(phone) ||
-    !Object.prototype.hasOwnProperty.call(ACTIVE_SERVICE_LABELS, service) ||
+    !nameOk ||
+    !vehicleOk ||
+    !plateOk ||
+    !phoneOk ||
+    !serviceOk ||
     !hasValidTenure ||
     !ISO_DATE_RE.test(date) ||
     !Number.isFinite(Date.parse(date)) ||
@@ -1697,6 +1800,7 @@ function validateJobInput(body, { requireConsent = true } = {}) {
 
   return {
     name,
+    company_name,
     phone,
     vehicle,
     plate,
@@ -1789,11 +1893,12 @@ app.post('/api/jobs', async (req, res) => {
     });
   }
 
-  const { name, phone, vehicle, plate, service, date, years, consent, note } = valid;
+  const { name, company_name, phone, vehicle, plate, service, date, years, consent, note } = valid;
   const now = Date.now();
   const job = {
     id: crypto.randomUUID(),
     name,
+    company_name,
     phone,
     vehicle,
     plate,
@@ -1801,6 +1906,7 @@ app.post('/api/jobs', async (req, res) => {
     date,
     years,
     consent,
+    whatsapp_status: 'Pending',
     maintenance: [],
     createdAt: new Date(now).toISOString(),
   };
@@ -1811,9 +1917,12 @@ app.post('/api/jobs', async (req, res) => {
       id: crypto.randomUUID(),
       jobId: job.id,
       phone: job.phone,
+      customerName: name,
+      company_name,
       due: day(),
       text: buildWelcomeText({ name, vehicle, plate, service, date, years: job.years, note }),
       status: 'pending',
+      isCampaignWelcome: true,
       createdAt: new Date(now).toISOString(),
     },
   ];
@@ -1849,24 +1958,32 @@ app.post('/api/jobs', async (req, res) => {
 
 app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
   if (!requireDbConfig(res)) return;
-  const valid = validateJobInput(req.body, { requireConsent: false });
-  if (!valid) {
-    return res.status(400).json({
-      error: 'All required fields must be valid (including 10-digit mobile number).',
-    });
-  }
-
   try {
     const { jobs, messages } = await getCollections();
     const existing = await jobs.findOne({ id: req.params.id });
     if (!existing) return res.sendStatus(404);
 
-    const { name, phone, vehicle, plate, service, date, years, note } = valid;
+    const valid = validateJobInput(req.body, {
+      requireConsent: false,
+      allowImportedPartials: Boolean(existing.importedFromExcel),
+    });
+    if (!valid) {
+      return res.status(400).json({
+        error: 'All required fields must be valid (including 10-digit mobile number).',
+      });
+    }
+
+    const { name, company_name, phone, vehicle, plate, service, date, years, note } = valid;
+    const nextCompany =
+      req.body && ('companyName' in req.body || 'company_name' in req.body)
+        ? company_name
+        : String(existing.company_name || '');
     const scheduleChanged = existing.date !== date || Number(existing.years) !== years;
     const noteChanged = String(existing.customMessage || '') !== note;
     const detailsChanged =
       scheduleChanged ||
       existing.name !== name ||
+      String(existing.company_name || '') !== nextCompany ||
       existing.vehicle !== vehicle ||
       existing.plate !== plate ||
       existing.service !== service;
@@ -1889,6 +2006,7 @@ app.post('/api/jobs/:id/update', validateSafeId, async (req, res) => {
     const updateDoc = {
       $set: {
         name,
+        company_name: nextCompany,
         phone,
         vehicle,
         plate,

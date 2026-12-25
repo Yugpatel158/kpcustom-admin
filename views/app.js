@@ -897,10 +897,10 @@ function renderOverview() {
             <article class="record-card" style="padding:16px 20px;">
               <div class="record-head" style="margin-bottom:0; align-items:center;">
                 <div>
-                  <h3 class="record-title" style="font-size:19px;">${esc(j.name)} · ${esc(j.vehicle)}</h3>
+                  <h3 class="record-title" style="font-size:19px;">${esc(j.name || j.company_name || 'Customer')} · ${esc(j.vehicle || 'Vehicle')}</h3>
                   <div class="record-meta">
-                    <span class="plate-badge">${esc(j.plate)}</span>
-                    <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
+                    ${j.plate ? `<span class="plate-badge">${esc(j.plate)}</span>` : ''}
+                    ${j.service ? `<span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>` : ''}
                     <span class="mono-meta">Due ${esc(m.due)} · Year ${yearNum}</span>
                   </div>
                 </div>
@@ -931,13 +931,13 @@ function renderOverview() {
               <article class="record-card">
                 <div class="record-head" style="margin-bottom:6px;">
                   <div>
-                    <h3 class="record-title">${esc(j.name)} · ${esc(j.vehicle)}</h3>
+                    <h3 class="record-title">${esc(j.name || j.company_name || 'Customer')}${j.vehicle ? ` · ${esc(j.vehicle)}` : ''}</h3>
                     <div class="record-meta">
-                      <span class="plate-badge">${esc(j.plate)}</span>
+                      ${j.plate ? `<span class="plate-badge">${esc(j.plate)}</span>` : ''}
                       <span>${done}/${total} visits done</span>
                     </div>
                   </div>
-                  <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
+                  ${j.service ? `<span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>` : ''}
                 </div>
               </article>
             `;
@@ -1222,15 +1222,15 @@ function renderMaintenance() {
         <article class="record-card">
           <div class="record-head">
             <div>
-              <h3 class="record-title">${esc(j.name)} · ${esc(j.vehicle)}</h3>
+              <h3 class="record-title">${esc(j.name || j.company_name || 'Customer')}${j.company_name && j.name ? ` (${esc(j.company_name)})` : ''}${j.vehicle ? ` · ${esc(j.vehicle)}` : ''}</h3>
               <div class="record-meta">
-                <span class="plate-badge">${esc(j.plate)}</span>
+                ${j.plate ? `<span class="plate-badge">${esc(j.plate)}</span>` : ''}
                 <span>${j.years}-Year Care (${doneCount}/${list.length} done by us)</span>
                 <span aria-hidden="true">·</span>
-                <span class="mono-meta">${esc(formatPhoneDisplay(j.phone))}</span>
+                <span class="mono-meta">${j.phone ? esc(formatPhoneDisplay(j.phone)) : 'Mobile not provided'}</span>
               </div>
             </div>
-            <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
+            ${j.service ? `<span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>` : ''}
           </div>
 
           <div class="studio-work-box">
@@ -1398,7 +1398,8 @@ function renderMessageCards(messages) {
           <div class="message-head">
             <div>
               <div class="message-recipient-line">
-                <strong class="message-recipient">${esc(job?.name || m.customerName || 'Service notification')}</strong>
+                <strong class="message-recipient">${esc(job?.name || m.customerName || job?.company_name || m.company_name || 'Customer')}</strong>
+                ${(job?.company_name || m.company_name) && (job?.name || m.customerName) ? `<span class="cust-sub-cell">${esc(job?.company_name || m.company_name)}</span>` : ''}
                 ${phone ? `<span class="mono-meta message-phone">${esc(formatPhoneDisplay(phone))}</span>` : ''}
               </div>
               <div class="message-meta">
@@ -1662,6 +1663,9 @@ function renderCustomers() {
     const boropheneCount = jobStats ? (jobStats.borophene || 0) : allJobs.filter((j) => j.service === 'BoropheneCoating').length;
     const coatCount = jobStats ? (jobStats.coatings ?? jobStats.coat ?? 0) : ceramicCount + grapheneCount + boropheneCount;
     const oneTimeCount = jobStats ? jobStats.oneTime : allJobs.filter((j) => Number(j.years) === 0).length;
+    const otherTenured = jobStats
+      ? (jobStats.otherTenured || 0)
+      : allJobs.filter((j) => Number(j.years) > 0 && ![3, 5].includes(Number(j.years))).length;
     const y3 = jobStats ? jobStats.y3 : allJobs.filter((j) => Number(j.years) === 3).length;
     const y5 = jobStats ? jobStats.y5 : allJobs.filter((j) => Number(j.years) === 5).length;
 
@@ -1674,7 +1678,7 @@ function renderCustomers() {
           </span>
         </div>
         <div class="stat-value">${totalAll}</div>
-        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr) packages · ${oneTimeCount} one-time</div>
+        <div class="stat-foot">${y3} (3-Yr) · ${y5} (5-Yr)${otherTenured ? ` · ${otherTenured} custom` : ''} · ${oneTimeCount} one-time</div>
       </div>
 
       <div class="stat-card">
@@ -1730,7 +1734,7 @@ function renderCustomers() {
     const filtered = allJobs.filter((j) => {
       const matchesQuery =
         !q ||
-        [j.name, j.phone, formatPhoneDisplay(j.phone), j.vehicle, j.plate, j.service, SERVICE_DISPLAY_NAMES[j.service]]
+        [j.name, j.company_name, j.phone, formatPhoneDisplay(j.phone), j.vehicle, j.plate, j.service, j.serviceDetail, SERVICE_DISPLAY_NAMES[j.service]]
           .join(' ')
           .toLowerCase()
           .includes(q);
@@ -1781,28 +1785,74 @@ function renderCustomers() {
       const endObj =
         j.date && Number(j.years) > 0 ? calcAnniversary(j.date, Number(j.years)) : null;
       const endDate = endObj ? endObj.toISOString().slice(0, 10) : '';
+      const waRaw = String(j.whatsapp_status || (j.consent ? 'WhatsApp Active' : 'Opted Out'));
+      const waPillClass =
+        waRaw === 'Sent'
+          ? 'sent'
+          : waRaw === 'Pending'
+          ? 'pending'
+          : waRaw === 'Failed'
+          ? 'review'
+          : waRaw.startsWith('Skipped')
+          ? 'cancelled'
+          : j.consent
+          ? 'sent'
+          : 'cancelled';
+      const serviceBadgeLabel = SERVICE_DISPLAY_NAMES[j.service] || j.service || '';
+      const serviceSubLabel =
+        j.serviceDetail && j.serviceDetail !== serviceBadgeLabel
+          ? j.serviceDetail
+          : SERVICE_NAMES[j.service] || '';
+      const yearsNum = Number(j.years) || 0;
+      const tenureDisplay =
+        yearsNum > 0
+          ? `${yearsNum} Years`
+          : j.careTenureRaw === ''
+          ? 'Not specified'
+          : 'One-time';
       return `
         <tr>
           <td data-label="Customer">
             <div class="cell-stack">
-              <span class="cust-name-cell">${esc(j.name)}</span>
-              <span class="status-pill ${j.consent ? 'sent' : 'cancelled'}">${j.consent ? 'WhatsApp Active' : 'Opted Out'}</span>
+              ${
+                j.name
+                  ? `<span class="cust-name-cell">${esc(j.name)}</span>`
+                  : `<span class="cust-name-cell" style="color:var(--text-muted);font-style:italic;">(No name)</span>`
+              }
+              ${j.company_name ? `<span class="cust-sub-cell">${esc(j.company_name)}</span>` : ''}
+              <span class="status-pill ${waPillClass}">${esc(waRaw)}</span>
             </div>
           </td>
-          <td data-label="Mobile"><span class="mono-meta" style="color:var(--text-primary);font-weight:500;">${esc(formatPhoneDisplay(j.phone))}</span></td>
+          <td data-label="Mobile">${
+            j.phone
+              ? `<span class="mono-meta" style="color:var(--text-primary);font-weight:500;">${esc(formatPhoneDisplay(j.phone))}</span>`
+              : `<span class="cust-sub-cell">Not provided</span>`
+          }</td>
           <td data-label="Car Name">
-            <strong>${esc(j.vehicle)}</strong>
+            ${j.vehicle ? `<strong>${esc(j.vehicle)}</strong>` : `<span class="cust-sub-cell">—</span>`}
           </td>
-          <td data-label="Car Number"><span class="plate-badge">${esc(j.plate)}</span></td>
+          <td data-label="Car Number">${
+            j.plate
+              ? `<span class="plate-badge">${esc(j.plate)}</span>`
+              : `<span class="cust-sub-cell">Not provided</span>`
+          }</td>
           <td data-label="Service">
             <div class="cell-stack">
-              <span class="service-badge" data-service="${esc(j.service)}">${esc(SERVICE_DISPLAY_NAMES[j.service] || j.service)}</span>
-              <span class="cust-sub-cell">${esc(SERVICE_NAMES[j.service] || j.service)}</span>
+              ${
+                serviceBadgeLabel
+                  ? `<span class="service-badge" data-service="${esc(j.service)}">${esc(serviceBadgeLabel)}</span>`
+                  : `<span class="cust-sub-cell">—</span>`
+              }
+              ${
+                serviceSubLabel && serviceSubLabel !== serviceBadgeLabel
+                  ? `<span class="cust-sub-cell">${esc(serviceSubLabel)}</span>`
+                  : ''
+              }
             </div>
           </td>
           <td data-label="Tenure">
             <div class="cell-stack">
-              <span class="tenure-pill">${Number(j.years) === 0 ? 'One-time' : `${esc(j.years)} Years`}</span>
+              <span class="tenure-pill">${esc(tenureDisplay)}</span>
               ${j.date ? `<span class="cust-sub-cell mono-meta">${esc(j.date)}${endDate ? ` → ${esc(endDate)}` : ''}</span>` : ''}
             </div>
           </td>
@@ -1872,6 +1922,7 @@ function render(force = false) {
   if (PAGE === 'messages') renderMessagesPage();
   if (PAGE === 'whatsapp') renderWhatsAppPage();
   if (PAGE === 'profile') renderProfilePage();
+  syncMobileFilterControls();
   if (typeof window.__fillProfileForm === 'function') window.__fillProfileForm();
 }
 
@@ -2267,7 +2318,7 @@ function setFieldError(form, fieldName, message = '') {
   }
 }
 
-function validateAddCustomerForm(form, { requireConsent = true } = {}) {
+function validateAddCustomerForm(form, { requireConsent = true, allowImportedPartials = false } = {}) {
   const fd = new FormData(form);
   const name = String(fd.get('name') || '').trim();
   const phoneDigits = String(fd.get('phone') || '').replace(/\D/g, '');
@@ -2277,24 +2328,40 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
   const date = String(fd.get('date') || '').trim();
   const fixedOneTime = ONE_TIME_SERVICES.includes(service);
   const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
-  const years = fixedOneTime ? '0' : String(fd.get('years') || '');
+  const years = allowImportedPartials ? String(fd.get('years') || '0') : fixedOneTime ? '0' : String(fd.get('years') || '');
   const customMessage = String(fd.get('customMessage') || '').trim();
   const consent = fd.get('consent') === 'on';
 
   const errors = {};
-  if (name.length < 2) errors.name = 'Customer name is required (at least 2 characters).';
-  if (!/^\d{10}$/.test(phoneDigits)) errors.phone = 'Enter an exact 10-digit mobile number after +91.';
-  if (vehicle.length < 2) errors.vehicle = 'Vehicle model is required (at least 2 characters).';
-  if (!/^[A-Z0-9 -]{4,15}$/.test(plate)) {
+  if (!allowImportedPartials && name.length < 2) errors.name = 'Customer name is required (at least 2 characters).';
+  if (allowImportedPartials && name.length > 100) errors.name = 'Customer name cannot exceed 100 characters.';
+  if (allowImportedPartials) {
+    if (phoneDigits && !/^\d{10}$/.test(phoneDigits)) {
+      errors.phone = 'Leave blank or enter an exact 10-digit mobile number after +91.';
+    }
+  } else if (!/^\d{10}$/.test(phoneDigits)) {
+    errors.phone = 'Enter an exact 10-digit mobile number after +91.';
+  }
+  if (!allowImportedPartials && vehicle.length < 2) errors.vehicle = 'Vehicle model is required (at least 2 characters).';
+  if (
+    allowImportedPartials
+      ? plate && !/^[A-Z0-9 -]{2,20}$/.test(plate)
+      : !/^[A-Z0-9 -]{4,15}$/.test(plate)
+  ) {
     errors.plate = 'Enter a valid registration number (4–15 alphanumeric characters).';
   }
-  if (!Object.prototype.hasOwnProperty.call(SERVICE_OPTIONS, service)) {
+  if (!allowImportedPartials && !Object.prototype.hasOwnProperty.call(SERVICE_OPTIONS, service)) {
     errors.service = 'Select a valid service package.';
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))) {
     errors.date = 'Select a valid completion date.';
   }
-  if (
+  if (allowImportedPartials) {
+    const yrsNum = Number(years);
+    if (!Number.isInteger(yrsNum) || yrsNum < 0 || yrsNum > 20) {
+      errors.years = 'Select a valid maintenance tenure.';
+    }
+  } else if (
     (fixedOneTime && years !== '0') ||
     (requiresTenure && !['3', '5'].includes(years)) ||
     (!fixedOneTime && !requiresTenure)
@@ -2322,7 +2389,7 @@ function validateAddCustomerForm(form, { requireConsent = true } = {}) {
 
   return {
     name,
-    phone: '91' + phoneDigits,
+    phone: phoneDigits ? '91' + phoneDigits : '',
     vehicle,
     plate,
     service,
@@ -2428,6 +2495,7 @@ if ($('customerServiceFilters')) {
     document.querySelectorAll('#customerServiceFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -2441,6 +2509,7 @@ if ($('customerTenureFilters')) {
     document.querySelectorAll('#customerTenureFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -2567,13 +2636,30 @@ function openEditCustomerModal(job) {
   const digits = String(job.phone || '').replace(/\D/g, '');
   const phone10 = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits.slice(-10);
 
+  const ensureOption = (selectEl, val, label) => {
+    if (!selectEl || val === undefined || val === null || val === '') return;
+    const strVal = String(val);
+    if (!Array.from(selectEl.options).some((o) => o.value === strVal)) {
+      const opt = document.createElement('option');
+      opt.value = strVal;
+      opt.textContent = label || strVal;
+      selectEl.appendChild(opt);
+    }
+  };
+  ensureOption(form.elements.service, job.service, SERVICE_DISPLAY_NAMES[job.service] || job.service);
+  ensureOption(
+    form.elements.years,
+    String(job.years ?? '0'),
+    Number(job.years) === 0 ? 'One-time / None' : `${job.years} Years`
+  );
+
   form.elements.name.value = job.name || '';
   form.elements.phone.value = phone10;
   form.elements.vehicle.value = job.vehicle || '';
   form.elements.plate.value = job.plate || '';
   form.elements.service.value = job.service || 'PPF';
   form.elements.years.value = String(job.years ?? '');
-  syncEditCustomerService(form);
+  syncEditCustomerService(form, false, Boolean(job.importedFromExcel));
   form.elements.date.value = job.date || '';
   form.elements.customMessage.value = job.customMessage || '';
   ['name', 'phone', 'vehicle', 'plate', 'service', 'date', 'years', 'customMessage'].forEach((f) =>
@@ -2603,7 +2689,10 @@ function openEditCustomerModal(job) {
 
   form.onsubmit = async (ev) => {
     ev.preventDefault();
-    const payload = validateAddCustomerForm(form, { requireConsent: false });
+    const payload = validateAddCustomerForm(form, {
+      requireConsent: false,
+      allowImportedPartials: Boolean(job.importedFromExcel),
+    });
     if (!payload) return;
 
     const saveBtn = $('editCustomerSave');
@@ -2612,29 +2701,29 @@ function openEditCustomerModal(job) {
       await action(async () => {
         await api(`jobs/${job.id}/update`, payload);
         closeModal();
-      }, `Updated customer details for ${payload.name}.`);
+      }, `Updated customer details${payload.name ? ` for ${payload.name}` : ''}.`);
     } finally {
       saveBtn.disabled = false;
     }
   };
 }
 
-function syncEditCustomerService(form, serviceChanged = false) {
+function syncEditCustomerService(form, serviceChanged = false, preserveTenure = false) {
   const service = form.elements.service.value;
   const fixedOneTime = ONE_TIME_SERVICES.includes(service);
   const requiresTenure = SERVICES_WITH_REQUIRED_TENURE.includes(service);
   const tenureField = $('editCustomerTenureField');
   if (tenureField) tenureField.style.display = fixedOneTime ? 'none' : '';
-  form.elements.years.required = requiresTenure;
-  if ($('editTenureRequiredMark')) $('editTenureRequiredMark').hidden = !requiresTenure;
+  form.elements.years.required = requiresTenure && !preserveTenure;
+  if ($('editTenureRequiredMark')) $('editTenureRequiredMark').hidden = !requiresTenure || preserveTenure;
 
   if (fixedOneTime) {
     form.elements.years.value = '';
-  } else if (requiresTenure) {
+  } else if (requiresTenure && !preserveTenure) {
     if (serviceChanged || !['3', '5'].includes(form.elements.years.value)) {
       form.elements.years.value = '3';
     }
-  } else {
+  } else if (!preserveTenure) {
     form.elements.years.value = '';
   }
   if ($('editTenureHelp')) {
@@ -2713,6 +2802,7 @@ if ($('jobFilters')) {
     document.querySelectorAll('#jobFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -2726,6 +2816,7 @@ if ($('maintenanceStatusFilters')) {
     document.querySelectorAll('#maintenanceStatusFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -2954,6 +3045,7 @@ if ($('msgFilters')) {
     document.querySelectorAll('#msgFilters .chip-btn').forEach((c) => {
       c.classList.toggle('active', c === btn);
     });
+    syncMobileFilterControls();
     if (PAGE === 'messages') refresh(true);
     else if (state) renderWhatsAppPage();
   });
@@ -2969,6 +3061,7 @@ if ($('messageDateFilters')) {
     document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
       chip.classList.toggle('active', chip === btn);
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -2980,6 +3073,7 @@ if ($('messageSentDate')) {
     document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
       chip.classList.toggle('active', messageDateFilter === 'ALL' && chip.dataset.messageDate === 'ALL');
     });
+    syncMobileFilterControls();
     refresh(true);
   });
 }
@@ -3188,9 +3282,334 @@ function mountMobileTabBar() {
   shell.appendChild(nav);
 }
 
+function getMobileFilterGroups() {
+  if (PAGE === 'customers') {
+    return [
+      {
+        key: 'custService',
+        label: 'Service package',
+        containerId: 'customerServiceFilters',
+        attr: 'custService',
+        getValue: () => customerServiceFilter,
+        setValue: (val) => {
+          customerServiceFilter = val;
+          customerPage = 1;
+        },
+      },
+      {
+        key: 'custTenure',
+        label: 'Maintenance tenure',
+        containerId: 'customerTenureFilters',
+        attr: 'custTenure',
+        getValue: () => customerTenureFilter,
+        setValue: (val) => {
+          customerTenureFilter = val;
+          customerPage = 1;
+        },
+      },
+    ];
+  }
+  if (PAGE === 'maintenance') {
+    return [
+      {
+        key: 'maintService',
+        label: 'Service',
+        containerId: 'jobFilters',
+        attr: 'serviceFilter',
+        getValue: () => serviceFilter,
+        setValue: (val) => {
+          serviceFilter = val;
+          maintenancePage = 1;
+        },
+      },
+      {
+        key: 'maintStatus',
+        label: 'Visit status',
+        containerId: 'maintenanceStatusFilters',
+        attr: 'maintStatus',
+        getValue: () => maintenanceStatusFilter,
+        setValue: (val) => {
+          maintenanceStatusFilter = val;
+          maintenancePage = 1;
+        },
+      },
+    ];
+  }
+  if (PAGE === 'messages') {
+    return [
+      {
+        key: 'msgStatus',
+        label: 'Delivery status',
+        containerId: 'msgFilters',
+        attr: 'msgFilter',
+        getValue: () => msgFilter,
+        setValue: (val) => {
+          msgFilter = val;
+          messagePage = 1;
+        },
+      },
+      {
+        key: 'msgDate',
+        label: 'Date range',
+        containerId: 'messageDateFilters',
+        attr: 'messageDate',
+        hasDateInput: true,
+        getValue: () => messageDateFilter,
+        setValue: (val) => {
+          messageDateFilter = val;
+          messagePage = 1;
+          if (val !== 'CUSTOM' && $('messageSentDate')) {
+            $('messageSentDate').value = '';
+          }
+        },
+      },
+    ];
+  }
+  return [];
+}
+
+function getActiveFilterCount() {
+  return getMobileFilterGroups().reduce(
+    (sum, group) => sum + (group.getValue() !== 'ALL' ? 1 : 0),
+    0
+  );
+}
+
+function syncMobileFilterControls() {
+  const groups = getMobileFilterGroups();
+  if (!groups.length) return;
+  const activeCount = getActiveFilterCount();
+  const filterBtn = $('mobileFilterBtn');
+  const countBadge = $('mobileFilterCount');
+  const clearBtn = $('mobileFilterClearBtn');
+  const modalClearBtn = $('mobileModalClearBtn');
+  const modalSummary = $('mobileFilterActiveSummary');
+
+  if (filterBtn) filterBtn.classList.toggle('is-active', activeCount > 0);
+  if (countBadge) {
+    countBadge.textContent = String(activeCount);
+    countBadge.hidden = activeCount === 0;
+  }
+  if (clearBtn) clearBtn.hidden = activeCount === 0;
+  if (modalClearBtn) modalClearBtn.disabled = activeCount === 0;
+  if (modalSummary) {
+    modalSummary.textContent =
+      activeCount === 0
+        ? 'Choose one or more filters'
+        : activeCount === 1
+        ? '1 filter active'
+        : `${activeCount} filters active`;
+  }
+
+  const groupMap = new Map(groups.map((g) => [g.key, g]));
+  document.querySelectorAll('#mobileFilterModal .mobile-filter-chip').forEach((chip) => {
+    const group = groupMap.get(chip.dataset.filterGroup);
+    if (!group) return;
+    chip.classList.toggle('active', chip.dataset.filterValue === group.getValue());
+  });
+
+  if ($('mobileMessageSentDate') && $('messageSentDate')) {
+    $('mobileMessageSentDate').value = $('messageSentDate').value || '';
+  }
+}
+
+function clearPageFilters() {
+  const groups = getMobileFilterGroups();
+  if (!groups.length) return;
+  groups.forEach((group) => {
+    group.setValue('ALL');
+    const desktopContainer = $(group.containerId);
+    if (desktopContainer) {
+      desktopContainer.querySelectorAll('.chip-btn').forEach((chip) => {
+        chip.classList.toggle('active', chip.dataset[group.attr] === 'ALL');
+      });
+    }
+  });
+  if ($('messageSentDate')) $('messageSentDate').value = '';
+  syncMobileFilterControls();
+  refresh(true);
+}
+
+function closeMobileFilterModal() {
+  if ($('mobileFilterBackdrop')) $('mobileFilterBackdrop').hidden = true;
+  if ($('mobileFilterModal')) $('mobileFilterModal').hidden = true;
+  if ($('mobileFilterBtn')) $('mobileFilterBtn').setAttribute('aria-expanded', 'false');
+}
+
+function openMobileFilterModal() {
+  syncMobileFilterControls();
+  if ($('mobileFilterBackdrop')) $('mobileFilterBackdrop').hidden = false;
+  if ($('mobileFilterModal')) $('mobileFilterModal').hidden = false;
+  if ($('mobileFilterBtn')) $('mobileFilterBtn').setAttribute('aria-expanded', 'true');
+}
+
+function initMobileFilters() {
+  const groups = getMobileFilterGroups();
+  if (!groups.length) return;
+  const toolbar = document.querySelector('.toolbar');
+  const searchWrap = toolbar?.querySelector('.search-wrap');
+  if (!toolbar || !searchWrap || $('mobileFilterBtn')) return;
+
+  let searchRow = searchWrap.closest('.toolbar-search-row');
+  if (!searchRow) {
+    searchRow = document.createElement('div');
+    searchRow.className = 'toolbar-search-row';
+    searchWrap.before(searchRow);
+    searchRow.appendChild(searchWrap);
+  }
+
+  const controls = document.createElement('div');
+  controls.className = 'mobile-filter-controls';
+  controls.innerHTML = `
+    <button
+      type="button"
+      id="mobileFilterBtn"
+      class="mobile-filter-btn"
+      aria-haspopup="dialog"
+      aria-expanded="false"
+      aria-controls="mobileFilterModal"
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+      </svg>
+      <span>Filter</span>
+      <span id="mobileFilterCount" class="mobile-filter-badge" hidden>0</span>
+    </button>
+    <button
+      type="button"
+      id="mobileFilterClearBtn"
+      class="mobile-filter-clear"
+      hidden
+      aria-label="Clear active filters"
+    >
+      Clear
+    </button>
+  `;
+  searchRow.appendChild(controls);
+
+  const backdrop = document.createElement('div');
+  backdrop.id = 'mobileFilterBackdrop';
+  backdrop.className = 'mobile-filter-backdrop';
+  backdrop.hidden = true;
+
+  const modalTitle =
+    PAGE === 'customers'
+      ? 'Filter customers'
+      : PAGE === 'maintenance'
+      ? 'Filter maintenance'
+      : 'Filter messages';
+
+  const modal = document.createElement('div');
+  modal.id = 'mobileFilterModal';
+  modal.className = 'mobile-filter-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', 'mobileFilterModalTitle');
+  modal.hidden = true;
+
+  const bodySectionsHtml = groups
+    .map((group) => {
+      const container = $(group.containerId);
+      const buttons = container ? Array.from(container.querySelectorAll('.chip-btn')) : [];
+      const chipsHtml = buttons
+        .map((btn) => {
+          const val = String(btn.dataset[group.attr] || 'ALL');
+          const text = String(btn.textContent || '').trim();
+          const active = val === group.getValue() ? ' active' : '';
+          return `<button type="button" class="mobile-filter-chip${active}" data-filter-group="${esc(group.key)}" data-filter-value="${esc(val)}">${esc(text)}</button>`;
+        })
+        .join('');
+
+      const dateInputHtml = group.hasDateInput
+        ? `
+          <label class="mobile-filter-date-wrap">
+            <span>Specific sent date</span>
+            <input type="date" id="mobileMessageSentDate" aria-label="Filter by sent date" />
+          </label>
+        `
+        : '';
+
+      return `
+        <div class="mobile-filter-section">
+          <div class="mobile-filter-section-label">${esc(group.label)}</div>
+          <div class="mobile-filter-chips">${chipsHtml}</div>
+          ${dateInputHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  modal.innerHTML = `
+    <div class="mobile-filter-head">
+      <div class="mobile-filter-head-title">
+        <strong id="mobileFilterModalTitle">${esc(modalTitle)}</strong>
+        <span id="mobileFilterActiveSummary">Choose one or more filters</span>
+      </div>
+      <button type="button" id="mobileFilterCloseBtn" class="mobile-filter-close" aria-label="Close filters">×</button>
+    </div>
+    <div class="mobile-filter-body">${bodySectionsHtml}</div>
+    <div class="mobile-filter-foot">
+      <button type="button" id="mobileModalClearBtn" class="mobile-filter-foot-clear" disabled>Clear</button>
+      <button type="button" id="mobileModalDoneBtn" class="mobile-filter-foot-done">Done</button>
+    </div>
+  `;
+
+  document.body.appendChild(backdrop);
+  document.body.appendChild(modal);
+
+  $('mobileFilterBtn')?.addEventListener('click', openMobileFilterModal);
+  $('mobileFilterClearBtn')?.addEventListener('click', clearPageFilters);
+  $('mobileFilterCloseBtn')?.addEventListener('click', closeMobileFilterModal);
+  $('mobileModalDoneBtn')?.addEventListener('click', closeMobileFilterModal);
+  $('mobileModalClearBtn')?.addEventListener('click', clearPageFilters);
+  backdrop.addEventListener('click', closeMobileFilterModal);
+
+  const groupMap = new Map(groups.map((g) => [g.key, g]));
+  modal.addEventListener('click', (e) => {
+    const chip = e.target.closest('.mobile-filter-chip');
+    if (!chip) return;
+    const group = groupMap.get(chip.dataset.filterGroup);
+    if (!group) return;
+    const val = String(chip.dataset.filterValue || 'ALL');
+    group.setValue(val);
+
+    const desktopContainer = $(group.containerId);
+    if (desktopContainer) {
+      desktopContainer.querySelectorAll('.chip-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset[group.attr] === val);
+      });
+    }
+    syncMobileFilterControls();
+    refresh(true);
+  });
+
+  if ($('mobileMessageSentDate')) {
+    $('mobileMessageSentDate').addEventListener('change', (e) => {
+      const val = e.target.value || '';
+      if ($('messageSentDate')) $('messageSentDate').value = val;
+      messageDateFilter = val ? 'CUSTOM' : 'ALL';
+      messagePage = 1;
+      document.querySelectorAll('#messageDateFilters .chip-btn').forEach((chip) => {
+        chip.classList.toggle('active', messageDateFilter === 'ALL' && chip.dataset.messageDate === 'ALL');
+      });
+      syncMobileFilterControls();
+      refresh(true);
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('mobileFilterModal') && !$('mobileFilterModal').hidden) {
+      closeMobileFilterModal();
+    }
+  });
+
+  syncMobileFilterControls();
+}
+
 applyAdvisorUI();
 mountMessagesSidebarLink();
 mountMobileTabBar();
+initMobileFilters();
 
 const cachedInitialState = hydrateCachedState();
 if (cachedInitialState) {
