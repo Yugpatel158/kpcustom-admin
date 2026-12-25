@@ -7,6 +7,7 @@ const { DB_NAME, hasMongoUri, formatMongoError, getDb, getCollections, getSettin
 const { createWhatsAppManager } = require('./whatsapp-local');
 const { buildXlsxWorkbook } = require('./lib/xlsx');
 const { prepareExcelImport } = require('./lib/customer-import');
+const templates = require('./lib/message-templates');
 
 let waitUntil = () => {};
 try {
@@ -415,14 +416,7 @@ function sendNoStoreFile(res, filePath) {
   });
 }
 
-function formatDisplayDate(iso) {
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'UTC',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(new Date(iso + 'T00:00:00Z'));
-}
+const { formatDisplayDate } = templates;
 
 function day() {
   return new Intl.DateTimeFormat('en-CA', {
@@ -1814,74 +1808,22 @@ function validateJobInput(body, { requireConsent = true, allowImportedPartials =
 
 function buildReminderText({ name, vehicle, plate, service, years, yearNum, due }) {
   const serviceLabel = SERVICE_LABELS[service] || service;
-  return [
-    `*KPCustom Detailing Studio — Annual Maintenance Reminder*`,
-    ``,
-    `Hello ${name},`,
-    ``,
-    `Your *Year ${yearNum} of ${years}* annual maintenance inspection is due soon:`,
-    ``,
-    `• *Vehicle:* ${vehicle} (${plate})`,
-    `• *Service:* ${serviceLabel}`,
-    `• *Due Date:* ${formatDisplayDate(due)}`,
-    ``,
-    `Please reply to this message or contact *KPCustom Detailing Studio* to book your studio bay.`,
-    ``,
-    `Thank you for choosing *KPCustom Detailing Studio*!`,
-  ].join('\n');
+  return templates.buildReminderText({ name, vehicle, plate, serviceLabel, years, yearNum, due });
 }
 
 function buildWelcomeText({ name, vehicle, plate, service, date, years, note }) {
   const serviceLabel = SERVICE_LABELS[service] || service;
-  const startLabel = formatDisplayDate(date);
-  if (years === 0) {
-    const lines = [
-      `*KPCustom Detailing Studio — One-Time Service Summary*`,
-      ``,
-      `Hello ${name},`,
-      ``,
-      `Your one-time *${serviceLabel}* service is complete.`,
-      ``,
-      `• *Vehicle:* ${vehicle} (${plate})`,
-      `• *Completion Date:* ${startLabel}`,
-    ];
-    if (note) lines.push(`• *Studio Note:* ${note}`);
-    lines.push(
-      ``,
-      `Thank you for choosing *KPCustom Detailing Studio*!`,
-      ``,
-      `Warm regards,`,
-      `*Team KPCustom Detailing Studio*`
-    );
-    return lines.join('\n');
-  }
-
-  const endDate = anniversary(date, years);
-  const firstDue = anniversary(date, 1);
-
-  const welcomeLines = [
-    `*KPCustom Detailing Studio — Service Completion & Care Summary*`,
-    ``,
-    `Hello ${name},`,
-    ``,
-    `Your vehicle detailing service is now complete. Here are your service & care package details:`,
-    ``,
-    `• *Vehicle:* ${vehicle} (${plate})`,
-    `• *Service:* ${serviceLabel}`,
-    `• *Completion Date:* ${startLabel}`,
-    `• *Annual Service Plan:* ${years}-Year Annual Maintenance (${years} annual visits)`,
-    `• *Coverage Period:* ${startLabel} to ${formatDisplayDate(endDate)}`,
-    `• *First Annual Inspection Due:* ${formatDisplayDate(firstDue)}`,
-  ];
-  if (note) welcomeLines.push(`• *Studio Note:* ${note}`);
-  welcomeLines.push(
-    ``,
-    `Thank you for choosing *KPCustom Detailing Studio* and trusting us with your vehicle. We will send a reminder 7 days before each annual visit.`,
-    ``,
-    `Warm regards,`,
-    `*Team KPCustom Detailing Studio*`
-  );
-  return welcomeLines.join('\n');
+  return templates.buildWelcomeText({
+    name,
+    vehicle,
+    plate,
+    serviceLabel,
+    date,
+    years,
+    note,
+    endDate: years ? anniversary(date, years) : '',
+    firstDue: years ? anniversary(date, 1) : '',
+  });
 }
 
 app.post('/api/jobs', async (req, res) => {
